@@ -104,11 +104,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.BuildConfig
 import com.example.R
 import com.example.auth.AuthHelper
 import com.example.data.HuequitasRepository
 import com.example.promo.DeliveryPromoListenerService
 import com.example.promo.DetectedPromoStore
+import com.example.update.GitHubUpdateManager
+import com.example.util.GeoPoint
 import com.example.util.GeoUtils
 import com.example.util.PromoNotificationHelper
 import com.google.android.gms.location.LocationServices
@@ -117,6 +120,7 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.launch
 
 private enum class HuequitasTab(val label: String) {
     MAPA("Mapa"),
@@ -132,11 +136,23 @@ fun AppContent(
     onConsumeInitialHuecaId: () -> Unit = {},
     onConsumeOpenPromosTab: () -> Unit = {}
 ) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    var showAuthScreen by remember { mutableStateOf(false) }
+
+    val pendingUpdate by GitHubUpdateManager.pendingUpdate.collectAsStateWithLifecycle()
+    val isCheckingUpdate by GitHubUpdateManager.isChecking.collectAsStateWithLifecycle()
 
     DisposableEffect(Unit) {
         val listener = FirebaseAuth.AuthStateListener { auth ->
             currentUser = auth.currentUser
+            if (auth.currentUser != null) {
+                showAuthScreen = false
+            }
         }
         Firebase.auth.addAuthStateListener(listener)
         onDispose {
@@ -144,12 +160,66 @@ fun AppContent(
         }
     }
 
+    LaunchedEffect(Unit) {
+        if (Firebase.auth.currentUser == null) {
+            AuthHelper.attemptAutoSignIn(
+                context = context,
+                credentialManager = credentialManager,
+                onAuthSuccess = {
+                    currentUser = Firebase.auth.currentUser
+                    showAuthScreen = false
+                },
+                onUnauthenticated = {},
+                scope = scope
+            )
+        }
+        val update = GitHubUpdateManager.checkForMandatoryUpdate(context)
+        if (update != null && GitHubUpdateManager.shouldNotifyForUpdate(context, update)) {
+            PromoNotificationHelper.notifyAppUpdateRequired(context, update)
+            GitHubUpdateManager.markUpdateNotified(context, update)
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                scope.launch {
+                    val update = GitHubUpdateManager.checkForMandatoryUpdate(context)
+                    if (update != null && GitHubUpdateManager.shouldNotifyForUpdate(context, update)) {
+                        PromoNotificationHelper.notifyAppUpdateRequired(context, update)
+                        GitHubUpdateManager.markUpdateNotified(context, update)
+                    }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
     val user = currentUser
-    if (user == null) {
+    if (showAuthScreen && user == null) {
         AuthScreen(
             onAuthSuccess = {
                 currentUser = Firebase.auth.currentUser
+                showAuthScreen = false
+            },
+            onExploreMapClick = {
+                showAuthScreen = false
             }
+        )
+    } else if (user == null) {
+        HuequitasMainScreen(
+            viewModel = null,
+            isSignedIn = false,
+            userDisplayName = "Visitante Urbano",
+            userEmail = "",
+            initialHuecaId = initialHuecaId,
+            initialOpenPromosTab = initialOpenPromosTab,
+            onConsumeInitialHuecaId = onConsumeInitialHuecaId,
+            onConsumeOpenPromosTab = onConsumeOpenPromosTab,
+            onRequestSignIn = { showAuthScreen = true }
         )
     } else {
         val uid = user.uid
@@ -169,14 +239,30 @@ fun AppContent(
             )
             HuequitasMainScreen(
                 viewModel = viewModel,
+                isSignedIn = true,
                 userDisplayName = user.displayName ?: user.email?.substringBefore("@") ?: "Foodie",
                 userEmail = user.email ?: "",
                 initialHuecaId = initialHuecaId,
                 initialOpenPromosTab = initialOpenPromosTab,
                 onConsumeInitialHuecaId = onConsumeInitialHuecaId,
-                onConsumeOpenPromosTab = onConsumeOpenPromosTab
+                onConsumeOpenPromosTab = onConsumeOpenPromosTab,
+                onRequestSignIn = { showAuthScreen = true }
             )
         }
+    }
+
+    pendingUpdate?.let { update ->
+        ForceUpdateDialog(
+            update = update,
+            currentVersionName = BuildConfig.VERSION_NAME,
+            isChecking = isCheckingUpdate,
+            onUpdateNow = { GitHubUpdateManager.launchUpdateDownload(context, update) },
+            onRecheck = {
+                scope.launch {
+                    GitHubUpdateManager.checkForMandatoryUpdate(context)
+                }
+            }
+        )
     }
 }
 
@@ -212,28 +298,60 @@ private fun fetchDeviceLocation(
 
 @Composable
 fun HuequitasMainScreen(
-    viewModel: HuequitasViewModel,
+    viewModel: HuequitasViewModel?,
+    isSignedIn: Boolean,
     userDisplayName: String,
     userEmail: String,
     initialHuecaId: String? = null,
     initialOpenPromosTab: Boolean = false,
     onConsumeInitialHuecaId: () -> Unit = {},
-    onConsumeOpenPromosTab: () -> Unit = {}
+    onConsumeOpenPromosTab: () -> Unit = {},
+    onRequestSignIn: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
-    val huecasState by viewModel.huecasUiState.collectAsStateWithLifecycle()
-    val nearbyPromos by viewModel.nearbyPromos.collectAsStateWithLifecycle()
+    var guestFilters by remember { mutableStateOf(FilterState()) }
+    var guestUserLocation by remember { mutableStateOf<GeoPoint?>(null) }
+    var guestFeedback by remember { mutableStateOf<String?>(null) }
+
+    val huecasState by (viewModel?.huecasUiState
+        ?: remember { kotlinx.coroutines.flow.MutableStateFlow<UiState<List<HuecaWithDistance>>>(UiState.Success(emptyList())) })
+        .collectAsStateWithLifecycle()
+    val nearbyPromos by (viewModel?.nearbyPromos
+        ?: remember { kotlinx.coroutines.flow.MutableStateFlow<List<HuecaWithDistance>>(emptyList()) })
+        .collectAsStateWithLifecycle()
     val detectedExternalPromos by DetectedPromoStore.promos.collectAsStateWithLifecycle()
-    val filters by viewModel.filters.collectAsStateWithLifecycle()
-    val userLocation by viewModel.userLocation.collectAsStateWithLifecycle()
-    val selectedHuecaId by viewModel.selectedHuecaId.collectAsStateWithLifecycle()
-    val reviewsState by viewModel.selectedHuecaReviews.collectAsStateWithLifecycle()
-    val isSubmitting by viewModel.isSubmitting.collectAsStateWithLifecycle()
-    val feedbackMessage by viewModel.feedbackMessage.collectAsStateWithLifecycle()
+    val vmFilters by (viewModel?.filters
+        ?: remember { kotlinx.coroutines.flow.MutableStateFlow(FilterState()) })
+        .collectAsStateWithLifecycle()
+    val vmUserLocation by (viewModel?.userLocation
+        ?: remember { kotlinx.coroutines.flow.MutableStateFlow<GeoPoint?>(null) })
+        .collectAsStateWithLifecycle()
+    val selectedHuecaId by (viewModel?.selectedHuecaId
+        ?: remember { kotlinx.coroutines.flow.MutableStateFlow<String?>(null) })
+        .collectAsStateWithLifecycle()
+    val reviewsState by (viewModel?.selectedHuecaReviews
+        ?: remember { kotlinx.coroutines.flow.MutableStateFlow<UiState<List<com.example.data.HuecaReview>>>(UiState.Success(emptyList())) })
+        .collectAsStateWithLifecycle()
+    val isSubmitting by (viewModel?.isSubmitting
+        ?: remember { kotlinx.coroutines.flow.MutableStateFlow(false) })
+        .collectAsStateWithLifecycle()
+    val vmFeedbackMessage by (viewModel?.feedbackMessage
+        ?: remember { kotlinx.coroutines.flow.MutableStateFlow<String?>(null) })
+        .collectAsStateWithLifecycle()
+
+    val filters = if (viewModel != null) vmFilters else guestFilters
+    val userLocation = if (viewModel != null) vmUserLocation else guestUserLocation
+    val feedbackMessage = if (viewModel != null) vmFeedbackMessage else guestFeedback
+
+    var configuredGithubRepo by remember {
+        mutableStateOf(GitHubUpdateManager.getConfiguredRepo(context))
+    }
+    var updateCheckStatus by remember { mutableStateOf<String?>(null) }
+    val isCheckingUpdate by GitHubUpdateManager.isChecking.collectAsStateWithLifecycle()
 
     var currentTab by remember { mutableStateOf(HuequitasTab.MAPA) }
     var showFiltersSheet by remember { mutableStateOf(false) }
@@ -307,7 +425,11 @@ fun HuequitasMainScreen(
         hasLocationPermission = granted
         if (granted) {
             fetchDeviceLocation(context) { lat, lng ->
-                viewModel.updateUserLocation(lat, lng)
+                if (viewModel != null) {
+                    viewModel.updateUserLocation(lat, lng)
+                } else {
+                    guestUserLocation = GeoPoint(lat, lng)
+                }
             }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotificationPermission) {
@@ -318,7 +440,11 @@ fun HuequitasMainScreen(
     LaunchedEffect(Unit) {
         if (hasLocationPermission) {
             fetchDeviceLocation(context) { lat, lng ->
-                viewModel.updateUserLocation(lat, lng)
+                if (viewModel != null) {
+                    viewModel.updateUserLocation(lat, lng)
+                } else {
+                    guestUserLocation = GeoPoint(lat, lng)
+                }
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotificationPermission) {
                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -339,8 +465,8 @@ fun HuequitasMainScreen(
         }
     }
 
-    LaunchedEffect(initialHuecaId) {
-        if (!initialHuecaId.isNullOrBlank()) {
+    LaunchedEffect(initialHuecaId, isSignedIn) {
+        if (!initialHuecaId.isNullOrBlank() && viewModel != null) {
             viewModel.selectHueca(initialHuecaId)
             detailHuecaId = initialHuecaId
             onConsumeInitialHuecaId()
@@ -358,7 +484,11 @@ fun HuequitasMainScreen(
         val msg = feedbackMessage
         if (!msg.isNullOrBlank()) {
             snackbarHostState.showSnackbar(msg)
-            viewModel.consumeFeedback()
+            if (viewModel != null) {
+                viewModel.consumeFeedback()
+            } else {
+                guestFeedback = null
+            }
         }
     }
 
@@ -405,7 +535,13 @@ fun HuequitasMainScreen(
                 floatingActionButton = {
                     if (currentTab != HuequitasTab.PROMOS) {
                         ExtendedFloatingActionButton(
-                            onClick = { showAddHuecaSheet = true },
+                            onClick = {
+                                if (isSignedIn) {
+                                    showAddHuecaSheet = true
+                                } else {
+                                    onRequestSignIn()
+                                }
+                            },
                             icon = {
                                 Icon(Icons.Filled.AddLocationAlt, contentDescription = null)
                             },
@@ -453,50 +589,87 @@ fun HuequitasMainScreen(
                         .fillMaxSize()
                         .padding(innerPadding)
                 ) {
+                    val onSearchChangeAction: (String) -> Unit = { q ->
+                        if (viewModel != null) viewModel.updateSearchQuery(q)
+                        else guestFilters = guestFilters.copy(searchQuery = q)
+                    }
+                    val onToggleCuisineAction: (com.example.data.CuisineType) -> Unit = { c ->
+                        if (viewModel != null) viewModel.toggleCuisine(c)
+                        else {
+                            val updated = if (c in guestFilters.selectedCuisines) guestFilters.selectedCuisines - c else guestFilters.selectedCuisines + c
+                            guestFilters = guestFilters.copy(selectedCuisines = updated)
+                        }
+                    }
+                    val onTogglePriceAction: (com.example.data.PriceRange) -> Unit = { p ->
+                        if (viewModel != null) viewModel.togglePrice(p)
+                        else {
+                            val updated = if (p in guestFilters.selectedPrices) guestFilters.selectedPrices - p else guestFilters.selectedPrices + p
+                            guestFilters = guestFilters.copy(selectedPrices = updated)
+                        }
+                    }
+                    val onToggle24hAction: (Boolean) -> Unit = { enabled ->
+                        if (viewModel != null) viewModel.setOnlyOpen24h(enabled)
+                        else guestFilters = guestFilters.copy(onlyOpen24h = enabled)
+                    }
+                    val onTogglePromoAction: (Boolean) -> Unit = { enabled ->
+                        if (viewModel != null) viewModel.setOnlyWithPromo(enabled)
+                        else guestFilters = guestFilters.copy(onlyWithPromo = enabled)
+                    }
+                    val onCenterGpsAction: () -> Unit = {
+                        if (hasLocationPermission) {
+                            fetchDeviceLocation(context) { lat, lng ->
+                                if (viewModel != null) viewModel.updateUserLocation(lat, lng)
+                                else guestUserLocation = GeoPoint(lat, lng)
+                            }
+                        } else {
+                            locationPermissionLauncher.launch(
+                                arrayOf(
+                                    Manifest.permission.ACCESS_COARSE_LOCATION,
+                                    Manifest.permission.ACCESS_FINE_LOCATION
+                                )
+                            )
+                        }
+                    }
+
                     when (currentTab) {
                         HuequitasTab.MAPA -> {
                             MapExplorerTab(
                                 huecasState = huecasState,
                                 filters = filters,
                                 userLocation = userLocation,
+                                isSignedIn = isSignedIn,
                                 selectedPreviewItem = selectedPreviewItem,
                                 topNearbyPromo = topNearbyPromo,
                                 externalPromoCount = detectedExternalPromos.size,
                                 isListenerPermissionGranted = isListenerPermissionGranted,
-                                onSearchChange = viewModel::updateSearchQuery,
-                                onToggleCuisine = viewModel::toggleCuisine,
-                                onTogglePrice = viewModel::togglePrice,
-                                onToggle24h = viewModel::setOnlyOpen24h,
-                                onTogglePromo = viewModel::setOnlyWithPromo,
+                                onSearchChange = onSearchChangeAction,
+                                onToggleCuisine = onToggleCuisineAction,
+                                onTogglePrice = onTogglePriceAction,
+                                onToggle24h = onToggle24hAction,
+                                onTogglePromo = onTogglePromoAction,
                                 onOpenFullFilters = { showFiltersSheet = true },
                                 onSelectHueca = { item ->
-                                    viewModel.selectHueca(item.hueca.id)
+                                    viewModel?.selectHueca(item.hueca.id)
                                 },
-                                onDismissPreview = { viewModel.selectHueca(null) },
+                                onDismissPreview = { viewModel?.selectHueca(null) },
                                 onDismissPromoBanner = { promoId -> dismissedPromoBannerId = promoId },
                                 onOpenPromosRadar = { currentTab = HuequitasTab.PROMOS },
                                 onOpenDetails = { item ->
-                                    viewModel.selectHueca(item.hueca.id)
+                                    viewModel?.selectHueca(item.hueca.id)
                                     detailHuecaId = item.hueca.id
                                 },
                                 onToggleFavorite = { item ->
-                                    viewModel.toggleFavorite(item.hueca.id, item.isFavorite)
-                                },
-                                onRequestCenterGps = {
-                                    if (hasLocationPermission) {
-                                        fetchDeviceLocation(context) { lat, lng ->
-                                            viewModel.updateUserLocation(lat, lng)
-                                        }
+                                    if (viewModel != null) {
+                                        viewModel.toggleFavorite(item.hueca.id, item.isFavorite)
                                     } else {
-                                        locationPermissionLauncher.launch(
-                                            arrayOf(
-                                                Manifest.permission.ACCESS_COARSE_LOCATION,
-                                                Manifest.permission.ACCESS_FINE_LOCATION
-                                            )
-                                        )
+                                        onRequestSignIn()
                                     }
                                 },
-                                onAddFirstHueca = { showAddHuecaSheet = true }
+                                onRequestCenterGps = onCenterGpsAction,
+                                onAddFirstHueca = {
+                                    if (isSignedIn) showAddHuecaSheet = true else onRequestSignIn()
+                                },
+                                onRequestSignIn = onRequestSignIn
                             )
                         }
 
@@ -504,6 +677,7 @@ fun HuequitasMainScreen(
                             NearbyHuecasTab(
                                 huecasState = huecasState,
                                 filters = filters,
+                                isSignedIn = isSignedIn,
                                 hasLocationPermission = hasLocationPermission,
                                 topNearbyPromo = topNearbyPromo,
                                 onRequestLocation = {
@@ -514,22 +688,31 @@ fun HuequitasMainScreen(
                                         )
                                     )
                                 },
-                                onSearchChange = viewModel::updateSearchQuery,
-                                onToggleCuisine = viewModel::toggleCuisine,
-                                onTogglePrice = viewModel::togglePrice,
-                                onToggle24h = viewModel::setOnlyOpen24h,
-                                onTogglePromo = viewModel::setOnlyWithPromo,
+                                onSearchChange = onSearchChangeAction,
+                                onToggleCuisine = onToggleCuisineAction,
+                                onTogglePrice = onTogglePriceAction,
+                                onToggle24h = onToggle24hAction,
+                                onTogglePromo = onTogglePromoAction,
                                 onOpenFullFilters = { showFiltersSheet = true },
-                                onClearFilters = viewModel::clearFilters,
+                                onClearFilters = {
+                                    if (viewModel != null) viewModel.clearFilters() else guestFilters = FilterState()
+                                },
                                 onDismissPromoBanner = { promoId -> dismissedPromoBannerId = promoId },
                                 onOpenDetails = { item ->
-                                    viewModel.selectHueca(item.hueca.id)
+                                    viewModel?.selectHueca(item.hueca.id)
                                     detailHuecaId = item.hueca.id
                                 },
                                 onToggleFavorite = { item ->
-                                    viewModel.toggleFavorite(item.hueca.id, item.isFavorite)
+                                    if (viewModel != null) {
+                                        viewModel.toggleFavorite(item.hueca.id, item.isFavorite)
+                                    } else {
+                                        onRequestSignIn()
+                                    }
                                 },
-                                onAddFirstHueca = { showAddHuecaSheet = true }
+                                onAddFirstHueca = {
+                                    if (isSignedIn) showAddHuecaSheet = true else onRequestSignIn()
+                                },
+                                onRequestSignIn = onRequestSignIn
                             )
                         }
 
@@ -548,7 +731,7 @@ fun HuequitasMainScreen(
                                     DetectedPromoStore.clearAll(context)
                                 },
                                 onOpenHuecaDetails = { item ->
-                                    viewModel.selectHueca(item.hueca.id)
+                                    viewModel?.selectHueca(item.hueca.id)
                                     detailHuecaId = item.hueca.id
                                 }
                             )
@@ -557,9 +740,43 @@ fun HuequitasMainScreen(
                         HuequitasTab.GUARDADAS -> {
                             FavoritesAndProfileTab(
                                 huecasState = huecasState,
+                                isSignedIn = isSignedIn,
                                 userDisplayName = userDisplayName,
                                 userEmail = userEmail,
                                 promoAlertsEnabled = promoAlertsEnabled && hasNotificationPermission,
+                                isDeletingAccount = isSubmitting,
+                                configuredGithubRepo = configuredGithubRepo,
+                                isCheckingUpdate = isCheckingUpdate,
+                                updateStatusText = updateCheckStatus,
+                                onSaveGithubRepo = { raw ->
+                                    val saved = GitHubUpdateManager.setConfiguredRepo(context, raw)
+                                    configuredGithubRepo = saved
+                                    updateCheckStatus = if (saved.isBlank()) {
+                                        "Formato inválido. Usa usuario/repositorio."
+                                    } else {
+                                        "Repositorio guardado: $saved"
+                                    }
+                                },
+                                onCheckGithubUpdate = {
+                                    val targetRepo = GitHubUpdateManager.getConfiguredRepo(context)
+                                    if (targetRepo.isBlank()) {
+                                        updateCheckStatus = "Ingresa primero tu repositorio (usuario/repositorio)."
+                                    } else {
+                                        updateCheckStatus = "Consultando GitHub..."
+                                        scope.launch {
+                                            val found = GitHubUpdateManager.checkForMandatoryUpdate(context)
+                                            updateCheckStatus = if (found != null) {
+                                                if (GitHubUpdateManager.shouldNotifyForUpdate(context, found)) {
+                                                    PromoNotificationHelper.notifyAppUpdateRequired(context, found)
+                                                    GitHubUpdateManager.markUpdateNotified(context, found)
+                                                }
+                                                "¡Actualización ${found.versionName} encontrada!"
+                                            } else {
+                                                "Ya tienes la última versión publicada en $targetRepo."
+                                            }
+                                        }
+                                    }
+                                },
                                 onTogglePromoAlerts = { enabled ->
                                     if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotificationPermission) {
                                         notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -572,18 +789,22 @@ fun HuequitasMainScreen(
                                     }
                                 },
                                 onOpenDetails = { item ->
-                                    viewModel.selectHueca(item.hueca.id)
+                                    viewModel?.selectHueca(item.hueca.id)
                                     detailHuecaId = item.hueca.id
                                 },
                                 onToggleFavorite = { item ->
-                                    viewModel.toggleFavorite(item.hueca.id, item.isFavorite)
+                                    if (viewModel != null) {
+                                        viewModel.toggleFavorite(item.hueca.id, item.isFavorite)
+                                    } else {
+                                        onRequestSignIn()
+                                    }
                                 },
+                                onSignIn = onRequestSignIn,
                                 onSignOut = {
                                     AuthHelper.signOut(credentialManager, scope)
                                 },
-                                isDeletingAccount = isSubmitting,
                                 onDeleteAccount = {
-                                    viewModel.deleteUserAccountAndData(context) {
+                                    viewModel?.deleteUserAccountAndData(context) {
                                         AuthHelper.signOut(credentialManager, scope)
                                     }
                                 }
@@ -598,18 +819,44 @@ fun HuequitasMainScreen(
     if (showFiltersSheet) {
         CustomFiltersSheet(
             filters = filters,
-            onToggleCuisine = viewModel::toggleCuisine,
-            onTogglePrice = viewModel::togglePrice,
-            onSetMinRating = viewModel::setMinRating,
-            onSetOnly24h = viewModel::setOnlyOpen24h,
-            onSetOnlyPromo = viewModel::setOnlyWithPromo,
-            onSetMaxDistance = viewModel::setMaxDistanceKm,
-            onClearAll = viewModel::clearFilters,
+            onToggleCuisine = { c ->
+                if (viewModel != null) viewModel.toggleCuisine(c)
+                else {
+                    val updated = if (c in guestFilters.selectedCuisines) guestFilters.selectedCuisines - c else guestFilters.selectedCuisines + c
+                    guestFilters = guestFilters.copy(selectedCuisines = updated)
+                }
+            },
+            onTogglePrice = { p ->
+                if (viewModel != null) viewModel.togglePrice(p)
+                else {
+                    val updated = if (p in guestFilters.selectedPrices) guestFilters.selectedPrices - p else guestFilters.selectedPrices + p
+                    guestFilters = guestFilters.copy(selectedPrices = updated)
+                }
+            },
+            onSetMinRating = { r ->
+                if (viewModel != null) viewModel.setMinRating(r)
+                else guestFilters = guestFilters.copy(minRating = r)
+            },
+            onSetOnly24h = { v ->
+                if (viewModel != null) viewModel.setOnlyOpen24h(v)
+                else guestFilters = guestFilters.copy(onlyOpen24h = v)
+            },
+            onSetOnlyPromo = { v ->
+                if (viewModel != null) viewModel.setOnlyWithPromo(v)
+                else guestFilters = guestFilters.copy(onlyWithPromo = v)
+            },
+            onSetMaxDistance = { d ->
+                if (viewModel != null) viewModel.setMaxDistanceKm(d)
+                else guestFilters = guestFilters.copy(maxDistanceKm = d)
+            },
+            onClearAll = {
+                if (viewModel != null) viewModel.clearFilters() else guestFilters = FilterState()
+            },
             onDismiss = { showFiltersSheet = false }
         )
     }
 
-    if (showAddHuecaSheet) {
+    if (showAddHuecaSheet && viewModel != null) {
         AddHuecaSheet(
             userLocation = userLocation,
             isSubmitting = isSubmitting,
@@ -656,7 +903,7 @@ fun HuequitasMainScreen(
         )
     }
 
-    if (detailItem != null) {
+    if (detailItem != null && viewModel != null) {
         HuecaDetailSheet(
             item = detailItem,
             currentUserId = viewModel.currentUserId,
@@ -792,6 +1039,7 @@ private fun MapExplorerTab(
     huecasState: UiState<List<HuecaWithDistance>>,
     filters: FilterState,
     userLocation: com.example.util.GeoPoint?,
+    isSignedIn: Boolean,
     selectedPreviewItem: HuecaWithDistance?,
     topNearbyPromo: HuecaWithDistance?,
     externalPromoCount: Int,
@@ -809,7 +1057,8 @@ private fun MapExplorerTab(
     onOpenDetails: (HuecaWithDistance) -> Unit,
     onToggleFavorite: (HuecaWithDistance) -> Unit,
     onRequestCenterGps: () -> Unit,
-    onAddFirstHueca: () -> Unit
+    onAddFirstHueca: () -> Unit,
+    onRequestSignIn: () -> Unit
 ) {
     val huecas = (huecasState as? UiState.Success)?.data ?: emptyList()
 
@@ -848,10 +1097,11 @@ private fun MapExplorerTab(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
                 ) {
                     Text(
-                        text = when (huecasState) {
-                            is UiState.Loading -> "Cargando huequitas..."
-                            is UiState.Error -> huecasState.message
-                            is UiState.Success -> "${huecas.size} huequitas en el mapa"
+                        text = when {
+                            !isSignedIn -> "Mapa activo • Modo explorador"
+                            huecasState is UiState.Loading -> "Cargando huequitas..."
+                            huecasState is UiState.Error -> (huecasState as UiState.Error).message
+                            else -> "${huecas.size} huequitas en el mapa"
                         },
                         style = MaterialTheme.typography.labelMedium,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
@@ -935,23 +1185,33 @@ private fun MapExplorerTab(
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
-                            .size(64.dp)
+                            .size(56.dp)
                             .clip(RoundedCornerShape(14.dp))
                     )
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Aún no hay huequitas aquí",
+                            text = if (isSignedIn) "Aún no hay huequitas aquí" else "Explora y guarda tus huecas",
                             style = MaterialTheme.typography.titleMedium
                         )
                         Text(
-                            text = "¡Estrena el mapa registrando tu rincón favorito!",
-                            style = MaterialTheme.typography.bodyMedium,
+                            text = if (isSignedIn) {
+                                "¡Estrena el mapa registrando tu rincón favorito!"
+                            } else {
+                                "Conecta Google para cargar las huecas de la comunidad y subir fotos."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    TextButton(onClick = onAddFirstHueca) {
-                        Text("Agregar")
+                    Button(
+                        onClick = if (isSignedIn) onAddFirstHueca else onRequestSignIn,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.testTag(
+                            if (isSignedIn) "map_add_first_button" else "map_guest_sign_in_button"
+                        )
+                    ) {
+                        Text(if (isSignedIn) "Agregar" else "Conectar")
                     }
                 }
             }
@@ -983,6 +1243,7 @@ private fun MapExplorerTab(
 private fun NearbyHuecasTab(
     huecasState: UiState<List<HuecaWithDistance>>,
     filters: FilterState,
+    isSignedIn: Boolean,
     hasLocationPermission: Boolean,
     topNearbyPromo: HuecaWithDistance?,
     onRequestLocation: () -> Unit,
@@ -996,7 +1257,8 @@ private fun NearbyHuecasTab(
     onDismissPromoBanner: (String) -> Unit,
     onOpenDetails: (HuecaWithDistance) -> Unit,
     onToggleFavorite: (HuecaWithDistance) -> Unit,
-    onAddFirstHueca: () -> Unit
+    onAddFirstHueca: () -> Unit,
+    onRequestSignIn: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -1014,6 +1276,35 @@ private fun NearbyHuecasTab(
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+
+        if (!isSignedIn) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Inicia sesión con Google para ver y compartir huequitas cercanas.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = onRequestSignIn,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.testTag("nearby_guest_sign_in_button")
+                    ) {
+                        Text("Conectar")
+                    }
+                }
+            }
+        }
 
         if (!hasLocationPermission) {
             Spacer(modifier = Modifier.height(10.dp))
@@ -1110,202 +1401,201 @@ private fun NearbyHuecasTab(
 @Composable
 private fun FavoritesAndProfileTab(
     huecasState: UiState<List<HuecaWithDistance>>,
+    isSignedIn: Boolean,
     userDisplayName: String,
     userEmail: String,
     promoAlertsEnabled: Boolean,
     isDeletingAccount: Boolean,
+    configuredGithubRepo: String,
+    isCheckingUpdate: Boolean,
+    updateStatusText: String?,
+    onSaveGithubRepo: (String) -> Unit,
+    onCheckGithubUpdate: () -> Unit,
     onTogglePromoAlerts: (Boolean) -> Unit,
     onOpenDetails: (HuecaWithDistance) -> Unit,
     onToggleFavorite: (HuecaWithDistance) -> Unit,
+    onSignIn: () -> Unit,
     onSignOut: () -> Unit,
     onDeleteAccount: () -> Unit
 ) {
     val favorites = (huecasState as? UiState.Success)?.data?.filter { it.isFavorite } ?: emptyList()
     var showDeleteAccountDialog by remember { mutableStateOf(false) }
 
-    Column(
+    LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding()
-            .padding(horizontal = 16.dp)
+            .padding(horizontal = 16.dp),
+        contentPadding = PaddingValues(top = 10.dp, bottom = 96.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Spacer(modifier = Modifier.height(10.dp))
-
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.padding(14.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        modifier = Modifier.size(48.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = userDisplayName.firstOrNull()?.uppercase() ?: "H",
-                                style = MaterialTheme.typography.titleLarge,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
+        item {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = userDisplayName.firstOrNull()?.uppercase() ?: "H",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
                         }
-                    }
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = userDisplayName,
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                        )
-                        if (userEmail.isNotBlank()) {
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = userEmail,
+                                text = userDisplayName,
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                            )
+                            Text(
+                                text = if (isSignedIn && userEmail.isNotBlank()) {
+                                    userEmail
+                                } else {
+                                    "Conecta Google para sincronizar favoritas"
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                    }
-                    OutlinedButton(
-                        onClick = onSignOut,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.testTag("sign_out_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.Logout,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Salir")
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(12.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.NotificationsActive,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Column {
-                            Text(
-                                text = "Notificar combos cercanos",
-                                style = MaterialTheme.typography.titleSmall
-                            )
-                            Text(
-                                text = "Avisos cuando haya descuentos a menos de 5 km",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                        if (isSignedIn) {
+                            OutlinedButton(
+                                onClick = onSignOut,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.testTag("sign_out_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.Logout,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Salir")
+                            }
+                        } else {
+                            Button(
+                                onClick = onSignIn,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.testTag("profile_sign_in_button")
+                            ) {
+                                Text("Conectar")
+                            }
                         }
                     }
-                    Switch(
-                        checked = promoAlertsEnabled,
-                        onCheckedChange = onTogglePromoAlerts,
-                        modifier = Modifier.testTag("switch_promo_alerts")
-                    )
-                }
 
-                Spacer(modifier = Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
-                ) {
-                    TextButton(
-                        onClick = { showDeleteAccountDialog = true },
-                        enabled = !isDeletingAccount,
-                        colors = ButtonDefaults.textButtonColors(
-                            contentColor = MaterialTheme.colorScheme.error
-                        ),
-                        modifier = Modifier.testTag("delete_account_button")
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.DeleteForever,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.NotificationsActive,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column {
+                                Text(
+                                    text = "Notificar combos y actualizaciones",
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                                Text(
+                                    text = "Avisos cuando haya descuentos a menos de 5 km",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Switch(
+                            checked = promoAlertsEnabled,
+                            onCheckedChange = onTogglePromoAlerts,
+                            modifier = Modifier.testTag("switch_promo_alerts")
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Eliminar cuenta y datos")
+                    }
+
+                    if (isSignedIn) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            TextButton(
+                                onClick = { showDeleteAccountDialog = true },
+                                enabled = !isDeletingAccount,
+                                colors = ButtonDefaults.textButtonColors(
+                                    contentColor = MaterialTheme.colorScheme.error
+                                ),
+                                modifier = Modifier.testTag("delete_account_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.DeleteForever,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Eliminar cuenta y datos")
+                            }
+                        }
                     }
                 }
             }
         }
 
-        if (showDeleteAccountDialog) {
-            AlertDialog(
-                onDismissRequest = { if (!isDeletingAccount) showDeleteAccountDialog = false },
-                title = { Text("¿Eliminar cuenta y datos?") },
-                text = {
-                    Text(
-                        "Esta acción eliminará de forma permanente tu cuenta vinculada de Google en Huequitas, tu lista de huecas guardadas y el historial local de promos detectadas."
-                    )
-                },
-                confirmButton = {
-                    Button(
-                        onClick = {
-                            showDeleteAccountDialog = false
-                            onDeleteAccount()
-                        },
-                        enabled = !isDeletingAccount,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.error,
-                            contentColor = MaterialTheme.colorScheme.onError
-                        ),
-                        modifier = Modifier.testTag("confirm_delete_account_button")
-                    ) {
-                        Text("Eliminar definitivamente")
-                    }
-                },
-                dismissButton = {
-                    TextButton(
-                        onClick = { showDeleteAccountDialog = false },
-                        enabled = !isDeletingAccount
-                    ) {
-                        Text("Cancelar")
-                    }
-                }
+        item {
+            GitHubUpdatesCard(
+                currentVersionName = BuildConfig.VERSION_NAME,
+                currentVersionCode = BuildConfig.VERSION_CODE,
+                configuredRepo = configuredGithubRepo,
+                isChecking = isCheckingUpdate,
+                statusText = updateStatusText,
+                onSaveRepo = onSaveGithubRepo,
+                onCheckNow = onCheckGithubUpdate
             )
         }
 
-        Spacer(modifier = Modifier.height(18.dp))
-        Text(
-            text = "Tus huecas guardadas (${favorites.size})",
-            style = MaterialTheme.typography.headlineSmall
-        )
-        Spacer(modifier = Modifier.height(10.dp))
+        item {
+            Text(
+                text = "Tus huecas guardadas (${favorites.size})",
+                style = MaterialTheme.typography.headlineSmall
+            )
+        }
 
         if (favorites.isEmpty()) {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center
-            ) {
+            item {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.widthIn(max = 320.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 12.dp)
                 ) {
                     Image(
                         painter = painterResource(id = R.drawable.img_empty_huecas),
                         contentDescription = "Sin guardadas aún",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
+                            .widthIn(max = 320.dp)
                             .fillMaxWidth()
-                            .height(170.dp)
+                            .height(160.dp)
                             .clip(RoundedCornerShape(20.dp))
                     )
-                    Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
                     Text(
-                        text = "Guarda tus huecas imperdibles",
+                        text = if (isSignedIn) "Guarda tus huecas imperdibles" else "Conecta Google para ver tus favoritas",
                         style = MaterialTheme.typography.titleLarge,
                         textAlign = TextAlign.Center
                     )
@@ -1319,19 +1609,50 @@ private fun FavoritesAndProfileTab(
                 }
             }
         } else {
-            LazyColumn(
-                contentPadding = PaddingValues(bottom = 96.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                items(favorites, key = { it.hueca.id }) { item ->
-                    HuecaListCard(
-                        item = item,
-                        onClick = { onOpenDetails(item) },
-                        onToggleFavorite = { onToggleFavorite(item) }
-                    )
-                }
+            items(favorites, key = { it.hueca.id }) { item ->
+                HuecaListCard(
+                    item = item,
+                    onClick = { onOpenDetails(item) },
+                    onToggleFavorite = { onToggleFavorite(item) }
+                )
             }
         }
+    }
+
+    if (showDeleteAccountDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!isDeletingAccount) showDeleteAccountDialog = false },
+            title = { Text("¿Eliminar cuenta y datos?") },
+            text = {
+                Text(
+                    "Esta acción eliminará de forma permanente tu cuenta vinculada de Google en Huequitas, tu lista de huecas guardadas y el historial local de promos detectadas."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteAccountDialog = false
+                        onDeleteAccount()
+                    },
+                    enabled = !isDeletingAccount,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier.testTag("confirm_delete_account_button")
+                ) {
+                    Text("Eliminar definitivamente")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showDeleteAccountDialog = false },
+                    enabled = !isDeletingAccount
+                ) {
+                    Text("Cancelar")
+                }
+            }
+        )
     }
 }
 

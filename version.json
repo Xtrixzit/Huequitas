@@ -1,0 +1,8 @@
+{
+  "versionCode": 1,
+  "versionName": "1.0",
+  "commitSha": "initial-1.0",
+  "mandatory": true,
+  "apkUrl": "https://github.com/OWNER/REPO/releases/latest/download/Huequitas.apk",
+  "releaseNotes": "Versión inicial de Huequitas con mapa interactivo, radar de promos y reseñas."
+}

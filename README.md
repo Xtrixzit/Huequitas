@@ -31,6 +31,13 @@ Descarga el instalador listo para Android directamente desde este repositorio:
 
 ---
 
+## Actualizaciones automáticas desde Git / GitHub
+
+Cada `git push` a `main`/`master` o tag `v*` ejecuta [`.github/workflows/build-apk.yml`](.github/workflows/build-apk.yml), que:
+1. Compila automáticamente el nuevo `.apk` con `GITHUB_REPO`, `GIT_COMMIT_SHA` y `versionCode` incrementado.
+2. Publica el `.apk` en **GitHub Releases (`latest`)** y actualiza `version.json` y `releases/Huequitas-v1.0.apk`.
+3. Cuando los usuarios abren Huequitas, la app consulta `version.json` y GitHub Releases: envía una notificación de Android y muestra una pantalla obligatoria que exige instalar la actualización antes de continuar.
+
 ## Compilar desde el código fuente
 
 ```bash
@@ -40,5 +47,3 @@ Descarga el instalador listo para Android directamente desde este repositorio:
 # Generar APK instalable
 ./gradlew :app:assembleDebug
 ```
-
-También incluye el workflow [`.github/workflows/build-apk.yml`](.github/workflows/build-apk.yml) para compilar automáticamente el APK en GitHub Actions y adjuntarlo en **GitHub Releases** al publicar un tag `v*` (por ejemplo, `v1.0.0`).

@@ -22,8 +22,14 @@ import com.example.promo.PromoSourceCategory
 import com.example.promo.RecognizedPromoApps
 import com.example.ui.AuthScreen
 import com.example.ui.FilterState
+import com.example.ui.ForceUpdateDialog
+import com.example.ui.InteractiveHuecasMap
+import com.example.ui.MapLayerStyle
+import com.example.ui.MapTileLoader
 import com.example.ui.PromosRadarTab
 import com.example.ui.theme.HuequitasTheme
+import com.example.update.AppUpdateInfo
+import com.example.update.GitHubUpdateManager
 import com.example.util.GeoUtils
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -122,6 +128,96 @@ class ExampleRobolectricTest {
             maxDistanceKm = 3.0
         )
         assertEquals(6, custom.activeFilterCount)
+    }
+
+    @Test
+    fun `github update manager parses version json and detects new commits`() {
+        assertEquals("frankaerazo/huequitas", GitHubUpdateManager.normalizeRepoInput("https://github.com/frankaerazo/huequitas.git"))
+        assertEquals(102, GitHubUpdateManager.extractVersionCodeFromTag("v1.2"))
+
+        val parsed = GitHubUpdateManager.parseVersionJson(
+            """
+            {
+              "versionCode": 4,
+              "versionName": "1.4-abc1234",
+              "commitSha": "abc1234567890",
+              "mandatory": true,
+              "apkUrl": "https://github.com/frankaerazo/huequitas/releases/latest/download/Huequitas.apk",
+              "releaseNotes": "Mapa mejorado y promos"
+            }
+            """.trimIndent(),
+            "frankaerazo/huequitas"
+        )
+        assertNotNull(parsed)
+        assertTrue(GitHubUpdateManager.isUpdateAvailable(parsed!!, currentVersionCode = 1, currentCommitSha = ""))
+        assertTrue(GitHubUpdateManager.isUpdateAvailable(parsed.copy(versionCode = 4), currentVersionCode = 4, currentCommitSha = "oldsha999"))
+        assertFalse(GitHubUpdateManager.isUpdateAvailable(parsed.copy(versionCode = 4), currentVersionCode = 4, currentCommitSha = "abc1234567890"))
+    }
+
+    @Test
+    fun `interactive map renders controls immediately without api key providers`() {
+        val streetUrls = MapTileLoader.buildTileUrls(MapLayerStyle.STREETS, 14, 4620, 8201)
+        val satUrls = MapTileLoader.buildTileUrls(MapLayerStyle.SATELLITE, 14, 4620, 8201)
+        assertTrue(streetUrls.any { it.contains("tile.openstreetmap.org") })
+        assertTrue(streetUrls.any { it.contains("server.arcgisonline.com") })
+        assertTrue(satUrls.any { it.contains("World_Imagery") })
+        assertTrue((streetUrls + satUrls).none { it.contains("cartocdn") || it.contains("key=", ignoreCase = true) })
+
+        composeRule.setContent {
+            HuequitasTheme {
+                InteractiveHuecasMap(
+                    huecas = emptyList(),
+                    selectedHuecaId = null,
+                    userLocation = GeoUtils.DEFAULT_URBAN_CENTER
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("interactive_huecas_map").assertIsDisplayed()
+        composeRule.onNodeWithTag("map_style_toggle").assertIsDisplayed()
+        composeRule.onNodeWithTag("map_zoom_in").assertIsDisplayed()
+        composeRule.onNodeWithTag("map_zoom_out").assertIsDisplayed()
+        composeRule.onNodeWithTag("map_center_gps").assertIsDisplayed()
+        composeRule.onNodeWithText("14x").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("map_zoom_in").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("15x").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("map_zoom_out").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("map_zoom_out").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("13x").assertIsDisplayed()
+    }
+
+    @Test
+    fun `force update overlay displays mandatory prompt and action buttons`() {
+        val sampleUpdate = AppUpdateInfo(
+            versionCode = 5,
+            versionName = "1.5-xyz9876",
+            commitSha = "xyz9876",
+            mandatory = true,
+            apkUrl = "https://github.com/frankaerazo/huequitas/releases/latest/download/Huequitas.apk",
+            releaseNotes = "Nuevo radar de promos y mapa HD",
+            sourceLabel = "Git (frankaerazo/huequitas)"
+        )
+
+        composeRule.setContent {
+            HuequitasTheme {
+                ForceUpdateDialog(
+                    update = sampleUpdate,
+                    currentVersionName = "1.0",
+                    isChecking = false,
+                    onUpdateNow = {},
+                    onRecheck = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("force_update_overlay").assertIsDisplayed()
+        composeRule.onNodeWithTag("force_update_download_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("force_update_recheck_button").performScrollTo().assertIsDisplayed()
     }
 
     @Test

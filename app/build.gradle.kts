@@ -16,8 +16,21 @@ android {
     applicationId = "com.aistudio.huequitas.kxmzpq"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    val ciVersionCode = (project.findProperty("APP_VERSION_CODE")?.toString()
+      ?: System.getenv("APP_VERSION_CODE"))?.toIntOrNull()
+    val ciVersionName = (project.findProperty("APP_VERSION_NAME")?.toString()
+      ?: System.getenv("APP_VERSION_NAME"))?.takeIf { it.isNotBlank() }
+    versionCode = ciVersionCode ?: 1
+    versionName = ciVersionName ?: "1.0"
+
+    val githubRepo = (project.findProperty("GITHUB_REPO")?.toString()
+      ?: System.getenv("GITHUB_REPO") ?: "")
+      .replace("\"", "\\\"")
+    val gitCommitSha = (project.findProperty("GIT_COMMIT_SHA")?.toString()
+      ?: System.getenv("GIT_COMMIT_SHA") ?: "")
+      .replace("\"", "\\\"")
+    buildConfigField("String", "GITHUB_REPO", "\"$githubRepo\"")
+    buildConfigField("String", "GIT_COMMIT_SHA", "\"$gitCommitSha\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

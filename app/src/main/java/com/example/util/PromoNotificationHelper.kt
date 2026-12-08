@@ -15,14 +15,17 @@ import com.example.MainActivity
 import com.example.R
 import com.example.promo.DetectedPromo
 import com.example.ui.HuecaWithDistance
+import com.example.update.AppUpdateInfo
 
 object PromoNotificationHelper {
     const val CHANNEL_ID = "huequitas_combo_promos"
+    const val UPDATE_CHANNEL_ID = "huequitas_app_updates"
     const val EXTRA_HUECA_ID = "extra_hueca_id"
     const val EXTRA_OPEN_PROMOS_TAB = "extra_open_promos_tab"
     private const val PREFS_NAME = "huequitas_promo_prefs"
     private const val KEY_NOTIFIED_SET = "notified_promo_keys"
     private const val KEY_ALERTS_ENABLED = "promo_alerts_enabled"
+    private const val UPDATE_NOTIFICATION_ID = 9001
 
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -33,8 +36,16 @@ object PromoNotificationHelper {
             ).apply {
                 description = "Te avisa cuando una huequita cercana tiene descuentos o combos activos."
             }
+            val updateChannel = NotificationChannel(
+                UPDATE_CHANNEL_ID,
+                "Actualizaciones Obligatorias",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Notifica cuando hay una nueva versión publicada en GitHub."
+            }
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             manager?.createNotificationChannel(channel)
+            manager?.createNotificationChannel(updateChannel)
         }
     }
 
@@ -151,6 +162,38 @@ object PromoNotificationHelper {
 
         try {
             NotificationManagerCompat.from(context).notify(promo.id.hashCode(), notification)
+        } catch (_: SecurityException) {
+            // Permission revoked concurrently
+        }
+    }
+
+    fun notifyAppUpdateRequired(context: Context, update: AppUpdateInfo) {
+        if (!hasNotificationPermission(context)) return
+        ensureChannel(context)
+
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            UPDATE_NOTIFICATION_ID,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val bodyText = "Versión ${update.versionName} disponible en ${update.sourceLabel}. Toca para actualizar ahora."
+        val notification = NotificationCompat.Builder(context, UPDATE_CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("Actualización obligatoria de Huequitas")
+            .setContentText(bodyText)
+            .setStyle(NotificationCompat.BigTextStyle().bigText("$bodyText\n${update.releaseNotes}"))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(false)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        try {
+            NotificationManagerCompat.from(context).notify(UPDATE_NOTIFICATION_ID, notification)
         } catch (_: SecurityException) {
             // Permission revoked concurrently
         }

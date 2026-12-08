@@ -185,7 +185,7 @@ fun AddHuecaSheet(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(180.dp)
+                    .height(224.dp)
                     .clip(RoundedCornerShape(18.dp))
             ) {
                 InteractiveHuecasMap(
