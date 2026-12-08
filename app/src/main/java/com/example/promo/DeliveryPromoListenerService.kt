@@ -9,6 +9,7 @@ import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationManagerCompat
+import com.example.util.NetworkMonitor
 import com.example.util.PromoNotificationHelper
 import java.util.UUID
 
@@ -16,6 +17,7 @@ class DeliveryPromoListenerService : NotificationListenerService() {
 
     override fun onListenerConnected() {
         super.onListenerConnected()
+        if (!NetworkMonitor.isOnline(applicationContext)) return
         DetectedPromoStore.loadIfNeeded(applicationContext)
         // Scan active notifications already in the shade from delivery/store apps
         try {
@@ -31,6 +33,7 @@ class DeliveryPromoListenerService : NotificationListenerService() {
     }
 
     private fun processStatusBarNotification(sbn: StatusBarNotification, notifyUser: Boolean) {
+        if (!NetworkMonitor.isOnline(applicationContext)) return
         val pkg = sbn.packageName ?: return
         if (pkg == packageName) return
 

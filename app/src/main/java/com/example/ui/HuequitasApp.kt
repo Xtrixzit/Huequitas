@@ -114,6 +114,7 @@ import com.example.promo.NearbyPromoSyncJobService
 import com.example.update.GitHubUpdateManager
 import com.example.util.GeoPoint
 import com.example.util.GeoUtils
+import com.example.util.NetworkMonitor
 import com.example.util.PromoNotificationHelper
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
@@ -385,6 +386,14 @@ fun HuequitasMainScreen(
     var promoAlertsEnabled by remember {
         mutableStateOf(PromoNotificationHelper.isAlertsEnabled(context))
     }
+    var manualNetRefreshTick by remember { mutableStateOf(0) }
+    val networkOnlineFlow = remember(context) { NetworkMonitor.observeIsOnline(context) }
+    val observedOnline by networkOnlineFlow.collectAsStateWithLifecycle(
+        initialValue = NetworkMonitor.isOnline(context)
+    )
+    val isOnline = remember(observedOnline, manualNetRefreshTick) {
+        observedOnline && NetworkMonitor.isOnline(context)
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -470,8 +479,8 @@ fun HuequitasMainScreen(
         }
     }
 
-    LaunchedEffect(nearbyPromos, promoAlertsEnabled, hasNotificationPermission) {
-        if (promoAlertsEnabled && hasNotificationPermission) {
+    LaunchedEffect(nearbyPromos, promoAlertsEnabled, hasNotificationPermission, isOnline) {
+        if (isOnline && promoAlertsEnabled && hasNotificationPermission) {
             PromoNotificationHelper.notifyNearbyPromosIfNeeded(context, nearbyPromos)
         }
     }
@@ -506,7 +515,11 @@ fun HuequitasMainScreen(
     val allItems = (huecasState as? UiState.Success)?.data ?: emptyList()
     val selectedPreviewItem = allItems.firstOrNull { it.hueca.id == selectedHuecaId }
     val detailItem = allItems.firstOrNull { it.hueca.id == detailHuecaId }
-    val topNearbyPromo = nearbyPromos.firstOrNull { it.hueca.id != dismissedPromoBannerId }
+    val topNearbyPromo = if (isOnline) {
+        nearbyPromos.firstOrNull { it.hueca.id != dismissedPromoBannerId }
+    } else {
+        null
+    }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 700.dp
@@ -651,7 +664,8 @@ fun HuequitasMainScreen(
                                 isSignedIn = isSignedIn,
                                 selectedPreviewItem = selectedPreviewItem,
                                 topNearbyPromo = topNearbyPromo,
-                                externalPromoCount = detectedExternalPromos.size + nearbyPromos.size,
+                                externalPromoCount = if (isOnline) detectedExternalPromos.size + nearbyPromos.size else 0,
+                                isOnline = isOnline,
                                 isListenerPermissionGranted = isListenerPermissionGranted,
                                 onSearchChange = onSearchChangeAction,
                                 onToggleCuisine = onToggleCuisineAction,
@@ -732,7 +746,16 @@ fun HuequitasMainScreen(
                                 detectedPromos = detectedExternalPromos,
                                 nearbyHuecaPromos = nearbyPromos,
                                 userLocation = userLocation,
+                                isOnline = isOnline,
                                 isListenerPermissionGranted = isListenerPermissionGranted,
+                                onRetryConnection = {
+                                    manualNetRefreshTick++
+                                    if (!NetworkMonitor.isOnline(context)) {
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar("Aún sin conexión a internet. Verifica tu Wi-Fi o datos.")
+                                        }
+                                    }
+                                },
                                 onOpenListenerSettings = {
                                     DeliveryPromoListenerService.openNotificationListenerSettings(context)
                                 },
@@ -1064,6 +1087,7 @@ private fun MapExplorerTab(
     selectedPreviewItem: HuecaWithDistance?,
     topNearbyPromo: HuecaWithDistance?,
     externalPromoCount: Int,
+    isOnline: Boolean = true,
     isListenerPermissionGranted: Boolean,
     onSearchChange: (String) -> Unit,
     onToggleCuisine: (com.example.data.CuisineType) -> Unit,
@@ -1160,6 +1184,7 @@ private fun MapExplorerTab(
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = when {
+                                !isOnline -> "Sin red"
                                 externalPromoCount > 0 -> "$externalPromoCount promos"
                                 else -> "Promos"
                             },

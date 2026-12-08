@@ -11,6 +11,7 @@ import android.util.Log
 import com.example.data.HuequitasRepository
 import com.example.ui.HuecaWithDistance
 import com.example.util.GeoUtils
+import com.example.util.NetworkMonitor
 import com.example.util.PromoNotificationHelper
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
@@ -28,7 +29,8 @@ class NearbyPromoSyncJobService : JobService() {
 
     override fun onStartJob(params: JobParameters?): Boolean {
         val appContext = applicationContext
-        if (!PromoNotificationHelper.isAlertsEnabled(appContext) ||
+        if (!NetworkMonitor.isOnline(appContext) ||
+            !PromoNotificationHelper.isAlertsEnabled(appContext) ||
             !PromoNotificationHelper.hasNotificationPermission(appContext)
         ) {
             return false

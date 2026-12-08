@@ -27,7 +27,9 @@ import androidx.compose.material.icons.filled.DeliveryDining
 import androidx.compose.material.icons.filled.Directions
 import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Storefront
+import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -59,6 +61,7 @@ import com.example.promo.RecognizedPromoApps
 import com.example.util.GeoPoint
 import com.example.util.GeoUtils
 import com.example.util.NavigationIntents
+import com.example.util.NetworkMonitor
 
 private enum class PromoRadarFilter(val label: String) {
     ALL("Todas"),
@@ -90,7 +93,9 @@ fun PromosRadarTab(
     detectedPromos: List<DetectedPromo>,
     nearbyHuecaPromos: List<HuecaWithDistance>,
     userLocation: GeoPoint? = null,
+    isOnline: Boolean = true,
     isListenerPermissionGranted: Boolean,
+    onRetryConnection: () -> Unit = {},
     onOpenListenerSettings: () -> Unit,
     onDismissDetectedPromo: (String) -> Unit,
     onClearAllDetectedPromos: () -> Unit,
@@ -144,7 +149,7 @@ fun PromosRadarTab(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                if (!isListenerPermissionGranted) {
+                if (isOnline && !isListenerPermissionGranted) {
                     Spacer(modifier = Modifier.width(8.dp))
                     OutlinedButton(
                         onClick = onOpenListenerSettings,
@@ -166,121 +171,200 @@ fun PromosRadarTab(
             }
         }
 
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    PromoRadarFilter.entries.forEach { filter ->
-                        FilterChip(
-                            selected = selectedFilter == filter,
-                            onClick = { selectedFilter = filter },
-                            label = { Text(filter.label) },
-                            modifier = Modifier.testTag("promo_filter_${filter.name}")
-                        )
-                    }
-                }
-                if (detectedPromos.isNotEmpty()) {
-                    TextButton(
-                        onClick = onClearAllDetectedPromos,
-                        modifier = Modifier.testTag("clear_detected_promos_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.DeleteSweep,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Limpiar")
-                    }
-                }
-            }
-        }
-
-        if (totalVisiblePromos == 0) {
+        if (!isOnline) {
             item {
-                EmptyPromosCard(
-                    isPermissionGranted = isListenerPermissionGranted,
-                    onOpenSettings = onOpenListenerSettings
-                )
+                OfflineRadarGateCard(onRetryConnection = onRetryConnection)
             }
         } else {
-            if (filteredHuecas.isNotEmpty()) {
-                items(filteredHuecas, key = { "hueca_promo_${it.hueca.id}" }) { item ->
-                    NearbyHuecaPromoCard(
-                        item = item,
-                        onOpenDetails = { onOpenHuecaDetails(item) },
-                        onGoDirectToStore = {
-                            NavigationIntents.openGoogleMaps(
-                                context = context,
-                                latitude = item.hueca.latitude,
-                                longitude = item.hueca.longitude,
-                                label = item.hueca.name
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        PromoRadarFilter.entries.forEach { filter ->
+                            FilterChip(
+                                selected = selectedFilter == filter,
+                                onClick = { selectedFilter = filter },
+                                label = { Text(filter.label) },
+                                modifier = Modifier.testTag("promo_filter_${filter.name}")
                             )
-                        },
-                        onOrderByApp = {
-                            activeOrderTarget = OrderPickerTarget.HuecaPromo(item)
                         }
-                    )
+                    }
+                    if (detectedPromos.isNotEmpty()) {
+                        TextButton(
+                            onClick = onClearAllDetectedPromos,
+                            modifier = Modifier.testTag("clear_detected_promos_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.DeleteSweep,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Limpiar")
+                        }
+                    }
                 }
             }
 
-            if (filteredDetected.isNotEmpty()) {
-                items(filteredDetected, key = { it.id }) { promo ->
-                    DetectedPromoCard(
-                        promo = promo,
-                        onGoDirectToStore = {
-                            val storeQuery = RecognizedPromoApps.extractStoreQuery(promo)
-                            NavigationIntents.openNearbyStoreInMaps(
-                                context = context,
-                                storeQuery = storeQuery,
-                                userLocation = userLocation
-                            )
-                        },
-                        onOrderByApp = {
-                            activeOrderTarget = OrderPickerTarget.External(promo)
-                        },
-                        onDismiss = { onDismissDetectedPromo(promo.id) }
+            if (totalVisiblePromos == 0) {
+                item {
+                    EmptyPromosCard(
+                        isPermissionGranted = isListenerPermissionGranted,
+                        onOpenSettings = onOpenListenerSettings
                     )
+                }
+            } else {
+                if (filteredHuecas.isNotEmpty()) {
+                    items(filteredHuecas, key = { "hueca_promo_${it.hueca.id}" }) { item ->
+                        NearbyHuecaPromoCard(
+                            item = item,
+                            onOpenDetails = { onOpenHuecaDetails(item) },
+                            onGoDirectToStore = {
+                                if (!NetworkMonitor.isOnline(context)) {
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        "Conéctate a internet para continuar",
+                                        android.widget.Toast.LENGTH_SHORT
+                                    ).show()
+                                } else {
+                                    NavigationIntents.openGoogleMaps(
+                                        context = context,
+                                        latitude = item.hueca.latitude,
+                                        longitude = item.hueca.longitude,
+                                        label = item.hueca.name
+                                    )
+                                }
+                            },
+                            onOrderByApp = {
+                                activeOrderTarget = OrderPickerTarget.HuecaPromo(item)
+                            }
+                        )
+                    }
+                }
+
+                if (filteredDetected.isNotEmpty()) {
+                    items(filteredDetected, key = { it.id }) { promo ->
+                        DetectedPromoCard(
+                            promo = promo,
+                            onGoDirectToStore = {
+                                if (!NetworkMonitor.isOnline(context)) {
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        "Conéctate a internet para continuar",
+                                        android.widget.Toast.LENGTH_SHORT
+                                    ).show()
+                                } else {
+                                    val storeQuery = RecognizedPromoApps.extractStoreQuery(promo)
+                                    NavigationIntents.openNearbyStoreInMaps(
+                                        context = context,
+                                        storeQuery = storeQuery,
+                                        userLocation = userLocation
+                                    )
+                                }
+                            },
+                            onOrderByApp = {
+                                activeOrderTarget = OrderPickerTarget.External(promo)
+                            },
+                            onDismiss = { onDismissDetectedPromo(promo.id) }
+                        )
+                    }
                 }
             }
         }
     }
 
-    activeOrderTarget?.let { target ->
-        OrderOptionsBottomSheet(
-            target = target,
-            userLocation = userLocation,
-            onGoDirectToStore = {
-                when (target) {
-                    is OrderPickerTarget.HuecaPromo -> {
-                        NavigationIntents.openGoogleMaps(
-                            context = context,
-                            latitude = target.item.hueca.latitude,
-                            longitude = target.item.hueca.longitude,
-                            label = target.item.hueca.name
-                        )
+    if (isOnline) {
+        activeOrderTarget?.let { target ->
+            OrderOptionsBottomSheet(
+                target = target,
+                userLocation = userLocation,
+                onGoDirectToStore = {
+                    when (target) {
+                        is OrderPickerTarget.HuecaPromo -> {
+                            NavigationIntents.openGoogleMaps(
+                                context = context,
+                                latitude = target.item.hueca.latitude,
+                                longitude = target.item.hueca.longitude,
+                                label = target.item.hueca.name
+                            )
+                        }
+                        is OrderPickerTarget.External -> {
+                            val storeQuery = RecognizedPromoApps.extractStoreQuery(target.promo)
+                            NavigationIntents.openNearbyStoreInMaps(
+                                context = context,
+                                storeQuery = storeQuery,
+                                userLocation = userLocation
+                            )
+                        }
                     }
-                    is OrderPickerTarget.External -> {
-                        val storeQuery = RecognizedPromoApps.extractStoreQuery(target.promo)
-                        NavigationIntents.openNearbyStoreInMaps(
-                            context = context,
-                            storeQuery = storeQuery,
-                            userLocation = userLocation
-                        )
-                    }
-                }
-                activeOrderTarget = null
-            },
-            onDismiss = { activeOrderTarget = null }
-        )
+                    activeOrderTarget = null
+                },
+                onDismiss = { activeOrderTarget = null }
+            )
+        }
+    }
+}
+
+@Composable
+private fun OfflineRadarGateCard(
+    onRetryConnection: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("promos_offline_gate")
+    ) {
+        Column(
+            modifier = Modifier.padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Filled.WifiOff,
+                    contentDescription = "Sin conexión a internet",
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(26.dp)
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                    text = "Radar disponible solo con internet",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onErrorContainer
+                )
+            }
+            Text(
+                text = "Conéctate a Wi-Fi o datos móviles para ver promociones disponibles, recibir alertas push y elegir si compras directo en tienda o pides por app.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Button(
+                onClick = onRetryConnection,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("promos_retry_connection_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Refresh,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Reintentar conexión")
+            }
+        }
     }
 }
 

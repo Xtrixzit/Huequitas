@@ -36,7 +36,10 @@ import com.example.ui.theme.HuequitasTheme
 import com.example.update.AppUpdateInfo
 import com.example.update.GitHubUpdateManager
 import com.example.util.GeoUtils
+import com.example.util.NetworkMonitor
 import com.example.util.PromoNotificationHelper
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -47,7 +50,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowNetworkCapabilities
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -118,6 +123,10 @@ class ExampleRobolectricTest {
         assertEquals(
             "android.permission.BIND_JOB_SERVICE",
             syncJobService?.permission
+        )
+        assertTrue(
+            "Manifest must declare ACCESS_NETWORK_STATE for online-only radar checks",
+            Manifest.permission.ACCESS_NETWORK_STATE in requestedPermissions
         )
     }
 
@@ -447,6 +456,54 @@ class ExampleRobolectricTest {
         assertTrue(options.any { it.id == "kfc" && it.category == PromoSourceCategory.STORE })
         assertTrue(options.any { it.id == "rappi" && it.category == PromoSourceCategory.DELIVERY && it.isSourceApp })
         assertTrue(options.any { it.id == "ubereats" && it.category == PromoSourceCategory.DELIVERY })
+    }
+
+    @Test
+    fun `promos radar blocks promos and shows offline gate when disconnected`() {
+        val sampleDetected = listOf(
+            DetectedPromo(
+                id = "rappi_offline",
+                sourcePackage = "com.grability.rappi",
+                sourceAppName = "Rappi",
+                category = PromoSourceCategory.DELIVERY,
+                title = "40% OFF en combos",
+                body = "Solo hoy",
+                discountBadge = "-40%",
+                detectedAtMillis = System.currentTimeMillis()
+            )
+        )
+
+        composeRule.setContent {
+            HuequitasTheme {
+                PromosRadarTab(
+                    detectedPromos = sampleDetected,
+                    nearbyHuecaPromos = emptyList(),
+                    isOnline = false,
+                    isListenerPermissionGranted = false,
+                    onOpenListenerSettings = {},
+                    onDismissDetectedPromo = {},
+                    onClearAllDetectedPromos = {},
+                    onOpenHuecaDetails = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("promos_offline_gate").assertIsDisplayed()
+        composeRule.onNodeWithTag("promos_retry_connection_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("detected_promo_card_rappi_offline").assertDoesNotExist()
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val activeNetwork = cm.activeNetwork
+        assertNotNull(activeNetwork)
+        val caps = ShadowNetworkCapabilities.newInstance()
+        Shadows.shadowOf(caps).addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        Shadows.shadowOf(caps).addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+        Shadows.shadowOf(cm).setNetworkCapabilities(activeNetwork, caps)
+        assertTrue(NetworkMonitor.isOnline(context))
+
+        Shadows.shadowOf(caps).removeTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+        assertFalse(NetworkMonitor.isOnline(context))
     }
 
     @Test
