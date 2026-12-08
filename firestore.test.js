@@ -106,13 +106,45 @@ test("Owner can create, list with visibility filter, update combo promo, and del
   // Unfiltered list query fails
   await assertFails(aliceDb.collection("huecas").get());
 
-  // Partial update of allowed fields including promo succeeds
+  // Partial update of allowed fields including promo & promoCode succeeds
   await assertSucceeds(
     aliceDb.collection("huecas").doc("hueca_1").update({
       promoActive: true,
       promoTitle: "Combo 2 tacos + bebida",
       promoDiscountPercent: 30,
+      promoCode: "TACOS30",
       updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Background nearby promo query matching Kotlin JobService succeeds
+  await assertSucceeds(
+    aliceDb
+      .collection("huecas")
+      .where("visibility", "==", "public")
+      .where("promoActive", "==", true)
+      .get()
+  );
+
+  // Clearing promoCode with empty string succeeds
+  await assertSucceeds(
+    aliceDb.collection("huecas").doc("hueca_1").update({
+      promoCode: "",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // Oversized promoCode (> 40 chars) or non-string promoCode fails
+  await assertFails(
+    aliceDb.collection("huecas").doc("hueca_1").update({
+      promoCode: "A".repeat(41),
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("huecas").doc("hueca_1").update({
+      promoCode: 12345,
+      updatedAt: new Date(Date.now() - 300),
     })
   );
 

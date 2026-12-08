@@ -15,7 +15,8 @@ data class DetectedPromo(
     val title: String,
     val body: String,
     val discountBadge: String,
-    val detectedAtMillis: Long
+    val detectedAtMillis: Long,
+    val promoCode: String? = null
 )
 
 object DetectedPromoStore {
@@ -87,6 +88,9 @@ object DetectedPromoStore {
                     put("body", item.body)
                     put("discountBadge", item.discountBadge)
                     put("detectedAtMillis", item.detectedAtMillis)
+                    if (!item.promoCode.isNullOrBlank()) {
+                        put("promoCode", item.promoCode.trim())
+                    }
                 }
             )
         }
@@ -116,7 +120,8 @@ object DetectedPromoStore {
                             title = obj.optString("title"),
                             body = obj.optString("body"),
                             discountBadge = obj.optString("discountBadge", "PROMO"),
-                            detectedAtMillis = obj.optLong("detectedAtMillis", 0L)
+                            detectedAtMillis = obj.optLong("detectedAtMillis", 0L),
+                            promoCode = obj.optString("promoCode", "").trim().takeIf { it.isNotEmpty() }
                         )
                     )
                 }

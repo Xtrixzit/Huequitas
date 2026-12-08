@@ -45,6 +45,7 @@ service cloud.firestore {
              data.promoActive is bool &&
              data.promoTitle is string && data.promoTitle.size() <= 100 &&
              data.promoDiscountPercent is int && data.promoDiscountPercent >= 0 && data.promoDiscountPercent <= 90 &&
+             (!('promoCode' in data) || (data.promoCode is string && data.promoCode.size() <= 40)) &&
              (!('googleMapsLink' in data) || (data.googleMapsLink is string && data.googleMapsLink.size() <= 300)) &&
              data.latitude is number && data.latitude >= -90.0 && data.latitude <= 90.0 &&
              data.longitude is number && data.longitude >= -180.0 && data.longitude <= 180.0 &&
@@ -81,7 +82,7 @@ service cloud.firestore {
                        incoming().keys().hasOnly([
                          'userId', 'authorName', 'visibility', 'name', 'cuisine', 'priceRange',
                          'neighborhood', 'address', 'description', 'hoursText', 'open24h',
-                         'promoActive', 'promoTitle', 'promoDiscountPercent', 'googleMapsLink',
+                         'promoActive', 'promoTitle', 'promoDiscountPercent', 'promoCode', 'googleMapsLink',
                          'latitude', 'longitude', 'photoBase64', 'ratingSum', 'reviewCount',
                          'createdAt', 'updatedAt'
                        ]) &&
@@ -103,7 +104,7 @@ service cloud.firestore {
                           incoming().diff(existing()).affectedKeys().hasOnly([
                             'name', 'cuisine', 'priceRange', 'neighborhood', 'address',
                             'description', 'hoursText', 'open24h', 'promoActive', 'promoTitle',
-                            'promoDiscountPercent', 'googleMapsLink', 'latitude', 'longitude',
+                            'promoDiscountPercent', 'promoCode', 'googleMapsLink', 'latitude', 'longitude',
                             'photoBase64', 'updatedAt'
                           ])) ||
                          (incoming().diff(existing()).affectedKeys().hasOnly([

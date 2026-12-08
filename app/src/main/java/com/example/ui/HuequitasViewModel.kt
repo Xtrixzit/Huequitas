@@ -172,6 +172,7 @@ class HuequitasViewModel(
                             h.address.lowercase().contains(query) ||
                             h.description.lowercase().contains(query) ||
                             h.promoTitle.lowercase().contains(query) ||
+                            (h.promoCode?.lowercase()?.contains(query) == true) ||
                             h.cuisineType.label.lowercase().contains(query)
                         val matchesCuisine = filter.selectedCuisines.isEmpty() ||
                             h.cuisineType in filter.selectedCuisines
@@ -293,6 +294,7 @@ class HuequitasViewModel(
         promoActive: Boolean,
         promoTitle: String,
         promoDiscountPercent: Int,
+        promoCode: String? = null,
         googleMapsLink: String?,
         latitude: Double,
         longitude: Double,
@@ -316,6 +318,7 @@ class HuequitasViewModel(
                 promoActive = promoActive,
                 promoTitle = promoTitle,
                 promoDiscountPercent = promoDiscountPercent,
+                promoCode = promoCode,
                 googleMapsLink = googleMapsLink,
                 latitude = latitude,
                 longitude = longitude,
@@ -341,6 +344,7 @@ class HuequitasViewModel(
         promoActive: Boolean,
         promoTitle: String,
         promoDiscountPercent: Int,
+        promoCode: String? = null,
         onSuccess: () -> Unit
     ) {
         if (_isSubmitting.value) return
@@ -350,7 +354,8 @@ class HuequitasViewModel(
                 huecaId = huecaId,
                 promoActive = promoActive,
                 promoTitle = promoTitle,
-                promoDiscountPercent = promoDiscountPercent
+                promoDiscountPercent = promoDiscountPercent,
+                promoCode = promoCode
             )
             _isSubmitting.value = false
             result.fold(

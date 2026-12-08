@@ -64,6 +64,10 @@
           "type": "integer",
           "description": "Combo discount percentage (0-90)."
         },
+        "promoCode": {
+          "type": "string",
+          "description": "Optional promotional code for the hueca combo."
+        },
         "googleMapsLink": {
           "type": "string",
           "description": "Optional Google Maps URL or Place ID for direct review linking."

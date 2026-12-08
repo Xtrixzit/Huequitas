@@ -110,6 +110,7 @@ import com.example.auth.AuthHelper
 import com.example.data.HuequitasRepository
 import com.example.promo.DeliveryPromoListenerService
 import com.example.promo.DetectedPromoStore
+import com.example.promo.NearbyPromoSyncJobService
 import com.example.update.GitHubUpdateManager
 import com.example.util.GeoPoint
 import com.example.util.GeoUtils
@@ -284,11 +285,13 @@ private fun fetchDeviceLocation(
     val fusedClient = LocationServices.getFusedLocationProviderClient(context)
     fusedClient.lastLocation.addOnSuccessListener { loc ->
         if (loc != null) {
+            PromoNotificationHelper.saveLastKnownLocation(context, loc.latitude, loc.longitude)
             onLocation(loc.latitude, loc.longitude)
         } else {
             fusedClient.getCurrentLocation(Priority.PRIORITY_BALANCED_POWER_ACCURACY, null)
                 .addOnSuccessListener { fresh ->
                     if (fresh != null) {
+                        PromoNotificationHelper.saveLastKnownLocation(context, fresh.latitude, fresh.longitude)
                         onLocation(fresh.latitude, fresh.longitude)
                     }
                 }
@@ -456,6 +459,14 @@ fun HuequitasMainScreen(
                     Manifest.permission.ACCESS_FINE_LOCATION
                 )
             )
+        }
+    }
+
+    LaunchedEffect(promoAlertsEnabled, hasNotificationPermission) {
+        if (promoAlertsEnabled && hasNotificationPermission) {
+            NearbyPromoSyncJobService.schedulePeriodicSync(context)
+        } else {
+            NearbyPromoSyncJobService.cancelSync(context)
         }
     }
 
@@ -874,7 +885,7 @@ fun HuequitasMainScreen(
                     )
                 }
             },
-            onCreateHueca = { name, cuisine, price, neighborhood, address, desc, hours, open24h, promoActive, promoTitle, promoDiscount, googleLink, lat, lng, rating, review, photo ->
+            onCreateHueca = { name, cuisine, price, neighborhood, address, desc, hours, open24h, promoActive, promoTitle, promoDiscount, promoCode, googleLink, lat, lng, rating, review, photo ->
                 viewModel.createHueca(
                     name = name,
                     cuisine = cuisine,
@@ -887,6 +898,7 @@ fun HuequitasMainScreen(
                     promoActive = promoActive,
                     promoTitle = promoTitle,
                     promoDiscountPercent = promoDiscount,
+                    promoCode = promoCode,
                     googleMapsLink = googleLink,
                     latitude = lat,
                     longitude = lng,
@@ -915,12 +927,13 @@ fun HuequitasMainScreen(
             onSubmitReview = { rating, comment, photo, _, onDone ->
                 viewModel.addReview(detailItem.hueca.id, rating, comment, photo, onDone)
             },
-            onUpdatePromo = { promoActive, promoTitle, discountPercent, onDone ->
+            onUpdatePromo = { promoActive, promoTitle, discountPercent, promoCode, onDone ->
                 viewModel.updateHuecaPromo(
                     huecaId = detailItem.hueca.id,
                     promoActive = promoActive,
                     promoTitle = promoTitle,
                     promoDiscountPercent = discountPercent,
+                    promoCode = promoCode,
                     onSuccess = onDone
                 )
             },
@@ -1022,6 +1035,13 @@ private fun NearbyPromoAlertBanner(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                hueca.cleanPromoCode?.let { code ->
+                    Spacer(modifier = Modifier.height(6.dp))
+                    PromoCodeInfoPill(
+                        code = code,
+                        modifier = Modifier.testTag("banner_promo_code_${hueca.id}")
+                    )
+                }
             }
             IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
                 Icon(
@@ -1511,11 +1531,11 @@ private fun FavoritesAndProfileTab(
                             Spacer(modifier = Modifier.width(8.dp))
                             Column {
                                 Text(
-                                    text = "Notificar combos y actualizaciones",
+                                    text = "Push de promos y códigos cercanos",
                                     style = MaterialTheme.typography.titleSmall
                                 )
                                 Text(
-                                    text = "Avisos cuando haya descuentos a menos de 5 km",
+                                    text = "Alertas push de descuentos y cupones a menos de 5 km",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )

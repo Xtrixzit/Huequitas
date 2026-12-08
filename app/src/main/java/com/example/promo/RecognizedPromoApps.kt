@@ -81,6 +81,18 @@ object RecognizedPromoApps {
 
     private val percentRegex = Regex("(\\d{1,2})\\s*%")
     private val multiBuyRegex = Regex("\\b(2x1|3x2|2\\s*x\\s*1|3\\s*x\\s*2)\\b", RegexOption.IGNORE_CASE)
+    private val explicitPromoCodeRegex = Regex(
+        pattern = "(?:c[oó]digo|cup[oó]n|promo\\s*code|code|clave)(?:\\s+(?:promocional|promo|de\\s+descuento|es|con))?\\s*[:#\\-]?\\s*['\"«“]?#?([A-Za-z0-9][A-Za-z0-9_-]{2,23})['\"»”]?",
+        option = RegexOption.IGNORE_CASE
+    )
+    private val applyPromoCodeRegex = Regex(
+        pattern = "(?:usa|ingresa|aplica|canjea|digita|coloca)\\s+(?:el\\s+)?(?:c[oó]digo|cup[oó]n)?\\s*[:#\\-]?\\s*['\"«“]?#?([A-Z0-9][A-Z0-9_-]{3,23})['\"»”]?"
+    )
+    private val nonCodeTokens = setOf(
+        "PARA", "SOLO", "ESTE", "ESTA", "AQUI", "HACER", "DESDE", "HASTA", "TODOS", "TODAS",
+        "NUEVO", "NUEVA", "COMBO", "OFERTA", "PROMO", "GRATIS", "DESCUENTO", "CODIGO", "CUPON",
+        "HOY", "APP", "LOCAL", "TIENDA", "VALIDO", "ENVIO", "CON", "POR", "QUE", "MAS"
+    )
 
     fun resolveApp(packageName: String): RecognizedAppInfo? {
         val exact = exactPackages[packageName]
@@ -93,6 +105,34 @@ object RecognizedPromoApps {
         val combined = "$title $body".trim()
         if (combined.length < 4) return false
         return promoKeywordRegex.containsMatchIn(combined)
+    }
+
+    fun extractPromoCode(title: String, body: String): String? {
+        val combined = "$title $body"
+        val explicitMatches = explicitPromoCodeRegex.findAll(combined)
+        for (match in explicitMatches) {
+            val candidate = match.groupValues.getOrNull(1)?.trim()?.uppercase().orEmpty()
+            if (isLikelyPromoCode(candidate, requireDigitOrLong = false)) {
+                return candidate
+            }
+        }
+        val applyMatches = applyPromoCodeRegex.findAll(combined)
+        for (match in applyMatches) {
+            val candidate = match.groupValues.getOrNull(1)?.trim()?.uppercase().orEmpty()
+            if (isLikelyPromoCode(candidate, requireDigitOrLong = true)) {
+                return candidate
+            }
+        }
+        return null
+    }
+
+    private fun isLikelyPromoCode(candidate: String, requireDigitOrLong: Boolean): Boolean {
+        if (candidate.length !in 3..24) return false
+        if (candidate in nonCodeTokens) return false
+        val hasLetter = candidate.any { it.isLetter() }
+        val hasDigit = candidate.any { it.isDigit() }
+        if (!hasLetter && !hasDigit) return false
+        return if (requireDigitOrLong) hasDigit || candidate.length >= 5 else true
     }
 
     fun extractDiscountBadge(title: String, body: String): String {

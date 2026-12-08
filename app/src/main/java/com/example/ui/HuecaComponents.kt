@@ -21,6 +21,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ConfirmationNumber
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Directions
 import androidx.compose.material.icons.filled.Fastfood
 import androidx.compose.material.icons.filled.Favorite
@@ -59,6 +61,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -67,6 +70,7 @@ import com.example.data.Hueca
 import com.example.util.GeoUtils
 import com.example.util.ImageUtils
 import com.example.util.NavigationIntents
+import com.example.util.copyPromoCodeToClipboard
 
 fun cuisineIcon(cuisine: CuisineType): ImageVector = when (cuisine) {
     CuisineType.PARRILLA -> Icons.Filled.OutdoorGrill
@@ -77,6 +81,52 @@ fun cuisineIcon(cuisine: CuisineType): ImageVector = when (cuisine) {
     CuisineType.ASIATICA -> Icons.Filled.RamenDining
     CuisineType.CAFES -> Icons.Filled.LocalCafe
     CuisineType.NOCTURNA -> Icons.Filled.NightsStay
+}
+
+@Composable
+fun PromoCodeInfoPill(
+    code: String,
+    modifier: Modifier = Modifier,
+    labelPrefix: String = "Código:"
+) {
+    val context = LocalContext.current
+    Surface(
+        onClick = { copyPromoCodeToClipboard(context, code) },
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.tertiaryContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary),
+        modifier = modifier.minimumInteractiveComponentSize()
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Filled.ConfirmationNumber,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                modifier = Modifier.size(16.dp)
+            )
+            Text(
+                text = "$labelPrefix $code",
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontWeight = FontWeight.ExtraBold,
+                    fontFamily = FontFamily.Monospace
+                ),
+                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
+            )
+            Icon(
+                imageVector = Icons.Filled.ContentCopy,
+                contentDescription = "Copiar código $code",
+                tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                modifier = Modifier.size(15.dp)
+            )
+        }
+    }
 }
 
 @Composable
@@ -340,6 +390,34 @@ fun HuecaMapPreviewCard(
                 }
             }
 
+            if (hueca.promoActive && (hueca.promoTitle.isNotBlank() || hueca.cleanPromoCode != null)) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (hueca.promoTitle.isNotBlank()) {
+                        Text(
+                            text = hueca.promoTitle,
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.secondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    } else {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                    hueca.cleanPromoCode?.let { code ->
+                        PromoCodeInfoPill(
+                            code = code,
+                            modifier = Modifier.testTag("map_preview_promo_code_${hueca.id}")
+                        )
+                    }
+                }
+            }
+
             Spacer(modifier = Modifier.height(12.dp))
             OneTapNavigationRow(hueca = hueca)
         }
@@ -584,6 +662,36 @@ fun HuecaListCard(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+                if (hueca.promoActive && (hueca.promoTitle.isNotBlank() || hueca.cleanPromoCode != null)) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (hueca.promoTitle.isNotBlank()) {
+                                Text(
+                                    text = "${hueca.promoBadgeText}: ${hueca.promoTitle}",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            hueca.cleanPromoCode?.let { code ->
+                                PromoCodeInfoPill(
+                                    code = code,
+                                    modifier = Modifier.testTag("list_promo_code_${hueca.id}")
+                                )
+                            }
+                        }
+                    }
                 }
                 Spacer(modifier = Modifier.height(12.dp))
                 OneTapNavigationRow(hueca = hueca)

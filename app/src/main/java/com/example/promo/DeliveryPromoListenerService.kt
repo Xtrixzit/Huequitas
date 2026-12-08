@@ -45,6 +45,7 @@ class DeliveryPromoListenerService : NotificationListenerService() {
         if (!RecognizedPromoApps.isPromoNotification(title, body)) return
 
         val badge = RecognizedPromoApps.extractDiscountBadge(title, body)
+        val promoCode = RecognizedPromoApps.extractPromoCode(title, body)
         val detectedPromo = DetectedPromo(
             id = "${pkg}_${sbn.postTime}_${UUID.randomUUID().toString().take(6)}",
             sourcePackage = pkg,
@@ -53,7 +54,8 @@ class DeliveryPromoListenerService : NotificationListenerService() {
             title = title.ifBlank { "Promoción de ${appInfo.displayName}" },
             body = body,
             discountBadge = badge,
-            detectedAtMillis = sbn.postTime.takeIf { it > 0L } ?: System.currentTimeMillis()
+            detectedAtMillis = sbn.postTime.takeIf { it > 0L } ?: System.currentTimeMillis(),
+            promoCode = promoCode
         )
 
         DetectedPromoStore.addOrUpdate(applicationContext, detectedPromo)

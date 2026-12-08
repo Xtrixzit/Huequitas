@@ -51,6 +51,7 @@ data class Hueca(
     val promoActive: Boolean = false,
     val promoTitle: String = "",
     val promoDiscountPercent: Long = 0L,
+    val promoCode: String? = null,
     val googleMapsLink: String? = null,
     val latitude: Double = 0.0,
     val longitude: Double = 0.0,
@@ -68,6 +69,9 @@ data class Hueca(
 
     val averageRating: Double
         get() = if (reviewCount > 0L) (ratingSum / reviewCount.toDouble()).coerceIn(0.0, 5.0) else 0.0
+
+    val cleanPromoCode: String?
+        get() = promoCode?.trim()?.takeIf { it.isNotEmpty() }
 
     val promoBadgeText: String
         get() = when {

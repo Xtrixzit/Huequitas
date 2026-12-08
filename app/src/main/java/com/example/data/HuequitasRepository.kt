@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import java.util.Locale
 
 class HuequitasRepository(
     private val db: FirebaseFirestore,
@@ -62,6 +63,28 @@ class HuequitasRepository(
                     throw error
                 }
         )
+    }
+
+    suspend fun fetchActivePromoHuecasOnce(): Result<List<Hueca>> {
+        val path = "huecas"
+        return try {
+            requireUserId()
+            val snapshot = db.collection(path)
+                .whereEqualTo("visibility", "public")
+                .whereEqualTo("promoActive", true)
+                .get()
+                .await()
+            val items = snapshot.toObjects(
+                Hueca::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            )
+            Result.success(items)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
     }
 
     fun observeReviews(huecaId: String): Flow<List<HuecaReview>> = flow {
@@ -132,6 +155,7 @@ class HuequitasRepository(
         promoActive: Boolean,
         promoTitle: String,
         promoDiscountPercent: Int,
+        promoCode: String? = null,
         googleMapsLink: String?,
         latitude: Double,
         longitude: Double,
@@ -149,6 +173,7 @@ class HuequitasRepository(
             val cleanHours = hoursText.trim().ifBlank { if (open24h) "24 horas" else "Todo el día" }.take(60)
             val cleanPromoTitle = if (promoActive) promoTitle.trim().take(100) else ""
             val cleanPromoDiscount = if (promoActive) promoDiscountPercent.coerceIn(0, 90).toLong() else 0L
+            val cleanPromoCode = if (promoActive) normalizePromoCode(promoCode) else ""
             val cleanGoogleLink = googleMapsLink?.trim()?.takeIf { it.isNotBlank() }?.take(300)
             val cleanReview = initialReviewComment.trim().take(500)
 
@@ -181,6 +206,9 @@ class HuequitasRepository(
                 put("promoActive", promoActive)
                 put("promoTitle", cleanPromoTitle)
                 put("promoDiscountPercent", cleanPromoDiscount)
+                if (cleanPromoCode.isNotEmpty()) {
+                    put("promoCode", cleanPromoCode)
+                }
                 if (cleanGoogleLink != null) {
                     put("googleMapsLink", cleanGoogleLink)
                 }
@@ -233,7 +261,8 @@ class HuequitasRepository(
         huecaId: String,
         promoActive: Boolean,
         promoTitle: String,
-        promoDiscountPercent: Int
+        promoDiscountPercent: Int,
+        promoCode: String? = null
     ): Result<Unit> {
         val docPath = "huecas/$huecaId"
         return try {
@@ -241,11 +270,13 @@ class HuequitasRepository(
             require(huecaId.isNotBlank()) { "Hueca inválida." }
             val cleanTitle = if (promoActive) promoTitle.trim().take(100) else ""
             val cleanDiscount = if (promoActive) promoDiscountPercent.coerceIn(0, 90).toLong() else 0L
+            val cleanCode = if (promoActive) normalizePromoCode(promoCode) else ""
             db.collection("huecas").document(huecaId).update(
                 mapOf(
                     "promoActive" to promoActive,
                     "promoTitle" to cleanTitle,
                     "promoDiscountPercent" to cleanDiscount,
+                    "promoCode" to cleanCode,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
@@ -257,6 +288,9 @@ class HuequitasRepository(
             Result.failure(e)
         }
     }
+
+    private fun normalizePromoCode(raw: String?): String =
+        raw?.trim()?.replace(" ", "")?.uppercase(Locale.US)?.take(40).orEmpty()
 
     suspend fun addReview(
         huecaId: String,

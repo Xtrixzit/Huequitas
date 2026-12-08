@@ -496,6 +496,17 @@ private fun DetectedPromoCard(
                 )
             }
 
+            promo.promoCode?.trim()?.takeIf { it.isNotEmpty() }?.let { code ->
+                Spacer(modifier = Modifier.height(8.dp))
+                PromoCodeInfoPill(
+                    code = code,
+                    labelPrefix = "Código:",
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("detected_promo_code_${promo.id}")
+                )
+            }
+
             Spacer(modifier = Modifier.height(10.dp))
             Button(
                 onClick = onOpenSourceApp,
@@ -571,6 +582,13 @@ private fun NearbyHuecaPromoCard(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                hueca.cleanPromoCode?.let { code ->
+                    Spacer(modifier = Modifier.height(6.dp))
+                    PromoCodeInfoPill(
+                        code = code,
+                        modifier = Modifier.testTag("nearby_hueca_promo_code_${hueca.id}")
+                    )
+                }
             }
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.OpenInNew,

@@ -15,6 +15,8 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.CuisineType
+import com.example.data.Hueca
+import com.example.data.HuecaReview
 import com.example.data.PriceRange
 import com.example.promo.DetectedPromo
 import com.example.promo.DetectedPromoStore
@@ -23,17 +25,22 @@ import com.example.promo.RecognizedPromoApps
 import com.example.ui.AuthScreen
 import com.example.ui.FilterState
 import com.example.ui.ForceUpdateDialog
+import com.example.ui.HuecaDetailSheet
+import com.example.ui.HuecaWithDistance
 import com.example.ui.InteractiveHuecasMap
 import com.example.ui.MapLayerStyle
 import com.example.ui.MapTileLoader
 import com.example.ui.PromosRadarTab
+import com.example.ui.UiState
 import com.example.ui.theme.HuequitasTheme
 import com.example.update.AppUpdateInfo
 import com.example.update.GitHubUpdateManager
 import com.example.util.GeoUtils
+import com.example.util.PromoNotificationHelper
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -102,6 +109,15 @@ class ExampleRobolectricTest {
         assertEquals(
             Manifest.permission.BIND_NOTIFICATION_LISTENER_SERVICE,
             listenerService?.permission
+        )
+
+        val syncJobService = pkgInfo.services?.firstOrNull {
+            it.name.endsWith("NearbyPromoSyncJobService")
+        }
+        assertNotNull("NearbyPromoSyncJobService must be declared", syncJobService)
+        assertEquals(
+            "android.permission.BIND_JOB_SERVICE",
+            syncJobService?.permission
         )
     }
 
@@ -235,6 +251,11 @@ class ExampleRobolectricTest {
         assertTrue(RecognizedPromoApps.isPromoNotification("¡Combo 2x1 hoy!", "40% de descuento en hamburguesas"))
         assertEquals("-40%", RecognizedPromoApps.extractDiscountBadge("40% OFF en combos", "Solo hoy"))
         assertEquals("2x1", RecognizedPromoApps.extractDiscountBadge("Jueves 2x1", "Pide por la app"))
+
+        assertEquals("HUECA20", RecognizedPromoApps.extractPromoCode("Combo nocturno", "Usa el código: HUECA20 hoy"))
+        assertEquals("RAPPI40", RecognizedPromoApps.extractPromoCode("Cupón RAPPI40", "40% de descuento en locales"))
+        assertEquals("BURGER-15", RecognizedPromoApps.extractPromoCode("Promo code BURGER-15", "Solo en app"))
+        assertNull(RecognizedPromoApps.extractPromoCode("2x1 en combos hoy", "Válido en todo el local"))
     }
 
     @Test
@@ -249,9 +270,10 @@ class ExampleRobolectricTest {
             sourceAppName = "Rappi",
             category = PromoSourceCategory.DELIVERY,
             title = "30% OFF Combo",
-            body = "En locales cercanos",
+            body = "En locales cercanos con código RAPPI30",
             discountBadge = "-30%",
-            detectedAtMillis = now
+            detectedAtMillis = now,
+            promoCode = "RAPPI30"
         )
         val duplicate = first.copy(id = "p2", detectedAtMillis = now + 60_000L)
         val storePromo = DetectedPromo(
@@ -273,12 +295,39 @@ class ExampleRobolectricTest {
         assertEquals(2, listAfterAdd.size)
         assertEquals("p3", listAfterAdd[0].id)
         assertEquals("p2", listAfterAdd[1].id)
+        assertEquals("RAPPI30", listAfterAdd[1].promoCode)
 
         DetectedPromoStore.removePromo(context, "p2")
         assertEquals(1, DetectedPromoStore.promos.value.size)
 
         DetectedPromoStore.clearAll(context)
         assertTrue(DetectedPromoStore.promos.value.isEmpty())
+    }
+
+    @Test
+    fun `promo notification formatting includes promo code when present`() {
+        val huecaWithCode = HuecaWithDistance(
+            hueca = Hueca(
+                id = "h1",
+                name = "Asadero El Paso",
+                neighborhood = "La Floresta",
+                promoActive = true,
+                promoTitle = "2x1 Parrillada",
+                promoDiscountPercent = 25L,
+                promoCode = "PARRILLA25"
+            ),
+            distanceKm = 0.8,
+            isFavorite = false
+        )
+        val msgWithCode = PromoNotificationHelper.formatNearbyPromoMessage(huecaWithCode)
+        assertTrue(msgWithCode.contains("Código: PARRILLA25"))
+        assertTrue(msgWithCode.contains("-25%"))
+
+        val huecaWithoutCode = huecaWithCode.copy(
+            hueca = huecaWithCode.hueca.copy(promoCode = null)
+        )
+        val msgWithoutCode = PromoNotificationHelper.formatNearbyPromoMessage(huecaWithoutCode)
+        assertFalse(msgWithoutCode.contains("Código:"))
     }
 
     @Test
@@ -304,9 +353,10 @@ class ExampleRobolectricTest {
                 sourceAppName = "Rappi",
                 category = PromoSourceCategory.DELIVERY,
                 title = "40% OFF en combos",
-                body = "Aplica en locales participantes",
+                body = "Aplica con código RAPPI40 en locales participantes",
                 discountBadge = "-40%",
-                detectedAtMillis = System.currentTimeMillis()
+                detectedAtMillis = System.currentTimeMillis(),
+                promoCode = "RAPPI40"
             ),
             DetectedPromo(
                 id = "kfc_1",
@@ -319,12 +369,27 @@ class ExampleRobolectricTest {
                 detectedAtMillis = System.currentTimeMillis()
             )
         )
+        val sampleNearbyHuecas = listOf(
+            HuecaWithDistance(
+                hueca = Hueca(
+                    id = "hueca_promo_1",
+                    name = "Tacos del Parque",
+                    neighborhood = "La Mariscal",
+                    promoActive = true,
+                    promoTitle = "3x2 Tacos al pastor",
+                    promoDiscountPercent = 30L,
+                    promoCode = "TACOS30"
+                ),
+                distanceKm = 0.6,
+                isFavorite = false
+            )
+        )
 
         composeRule.setContent {
             HuequitasTheme {
                 PromosRadarTab(
                     detectedPromos = sampleDetected,
-                    nearbyHuecaPromos = emptyList(),
+                    nearbyHuecaPromos = sampleNearbyHuecas,
                     isListenerPermissionGranted = false,
                     onOpenListenerSettings = {},
                     onDismissDetectedPromo = {},
@@ -337,13 +402,60 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("enable_promo_listener_button").assertIsDisplayed()
         composeRule.onNodeWithTag("promos_radar_list").performScrollToNode(hasText("40% OFF en combos"))
         composeRule.onNodeWithText("40% OFF en combos").assertIsDisplayed()
+        composeRule.onNodeWithTag("promos_radar_list").performScrollToNode(hasTestTag("detected_promo_code_rappi_1"))
+        composeRule.onNodeWithTag("detected_promo_code_rappi_1").assertIsDisplayed()
         composeRule.onNodeWithTag("promos_radar_list").performScrollToNode(hasText("Mega Box 2x1"))
         composeRule.onNodeWithText("Mega Box 2x1").assertIsDisplayed()
+        composeRule.onNodeWithTag("promos_radar_list").performScrollToNode(hasTestTag("nearby_hueca_promo_code_hueca_promo_1"))
+        composeRule.onNodeWithTag("nearby_hueca_promo_code_hueca_promo_1").assertIsDisplayed()
 
         composeRule.onNodeWithTag("promos_radar_list").performScrollToNode(hasTestTag("promo_filter_DELIVERY"))
         composeRule.onNodeWithTag("promo_filter_DELIVERY").performClick()
         composeRule.onNodeWithTag("promos_radar_list").performScrollToNode(hasText("40% OFF en combos"))
         composeRule.onNodeWithText("40% OFF en combos").assertIsDisplayed()
+    }
+
+    @Test
+    fun `hueca detail sheet renders promo code chip when promo code exists`() {
+        val sampleHueca = HuecaWithDistance(
+            hueca = Hueca(
+                id = "h_code",
+                userId = "u_other",
+                authorName = "Chef Urbano",
+                name = "Cevichería La 10",
+                neighborhood = "La Floresta",
+                address = "Av. Coruña",
+                hoursText = "11:00 - 22:00",
+                promoActive = true,
+                promoTitle = "2x1 en ceviche mixto",
+                promoDiscountPercent = 25L,
+                promoCode = "CEVICHE25",
+                ratingSum = 5.0,
+                reviewCount = 1L
+            ),
+            distanceKm = 0.4,
+            isFavorite = false
+        )
+
+        composeRule.setContent {
+            HuequitasTheme {
+                HuecaDetailSheet(
+                    item = sampleHueca,
+                    currentUserId = "u_viewer",
+                    reviewsState = UiState.Success(emptyList<HuecaReview>()),
+                    isSubmitting = false,
+                    onToggleFavorite = {},
+                    onSubmitReview = { _, _, _, _, _ -> },
+                    onUpdatePromo = { _, _, _, _, _ -> },
+                    onDeleteHueca = {},
+                    onDeleteReview = {},
+                    onDismiss = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("detail_promo_code_chip").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Código promocional: CEVICHE25").assertIsDisplayed()
     }
 
     @Test

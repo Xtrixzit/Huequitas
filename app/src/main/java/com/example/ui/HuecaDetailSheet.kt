@@ -87,7 +87,7 @@ fun HuecaDetailSheet(
     isSubmitting: Boolean,
     onToggleFavorite: () -> Unit,
     onSubmitReview: (rating: Int, comment: String, photoBase64: String?, shareToGoogle: Boolean, onDone: () -> Unit) -> Unit,
-    onUpdatePromo: (promoActive: Boolean, promoTitle: String, discountPercent: Int, onDone: () -> Unit) -> Unit,
+    onUpdatePromo: (promoActive: Boolean, promoTitle: String, discountPercent: Int, promoCode: String?, onDone: () -> Unit) -> Unit,
     onDeleteHueca: () -> Unit,
     onDeleteReview: (reviewId: String) -> Unit,
     onDismiss: () -> Unit
@@ -110,6 +110,9 @@ fun HuecaDetailSheet(
     var editPromoTitle by remember(hueca.id, hueca.promoTitle) { mutableStateOf(hueca.promoTitle) }
     var editPromoDiscount by remember(hueca.id, hueca.promoDiscountPercent) {
         mutableIntStateOf(hueca.promoDiscountPercent.toInt().let { if (it > 0) it else 20 })
+    }
+    var editPromoCode by remember(hueca.id, hueca.promoCode) {
+        mutableStateOf(hueca.promoCode.orEmpty())
     }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -313,32 +316,41 @@ fun HuecaDetailSheet(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.secondary,
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Text(
-                                text = hueca.promoBadgeText,
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSecondary,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-                            )
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondary,
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text(
+                                    text = hueca.promoBadgeText,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSecondary,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Promoción activa de combo",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
+                                )
+                                Text(
+                                    text = hueca.promoTitle.ifBlank { "Descuento especial en combos" },
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                            }
                         }
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Promoción activa de combo",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
-                            )
-                            Text(
-                                text = hueca.promoTitle.ifBlank { "Descuento especial en combos" },
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                        hueca.cleanPromoCode?.let { code ->
+                            Spacer(modifier = Modifier.height(10.dp))
+                            PromoCodeInfoPill(
+                                code = code,
+                                labelPrefix = "Código promocional:",
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("detail_promo_code_chip")
                             )
                         }
                     }
@@ -429,11 +441,30 @@ fun HuecaDetailSheet(
                                         )
                                     }
                                 }
+                                Spacer(modifier = Modifier.height(8.dp))
+                                OutlinedTextField(
+                                    value = editPromoCode,
+                                    onValueChange = { raw ->
+                                        if (raw.length <= 40) {
+                                            editPromoCode = raw.uppercase(java.util.Locale.US).replace(" ", "")
+                                        }
+                                    },
+                                    label = { Text("Código promocional (opcional)") },
+                                    placeholder = { Text("Ej. HUECA20") },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth().testTag("edit_promo_code_input")
+                                )
                             }
                             Spacer(modifier = Modifier.height(8.dp))
                             Button(
                                 onClick = {
-                                    onUpdatePromo(editPromoActive, editPromoTitle, editPromoDiscount) {
+                                    onUpdatePromo(
+                                        editPromoActive,
+                                        editPromoTitle,
+                                        editPromoDiscount,
+                                        editPromoCode.trim().takeIf { it.isNotEmpty() }
+                                    ) {
                                         showPromoEditor = false
                                     }
                                 },

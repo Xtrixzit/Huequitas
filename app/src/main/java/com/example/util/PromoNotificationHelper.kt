@@ -18,19 +18,30 @@ import com.example.ui.HuecaWithDistance
 import com.example.update.AppUpdateInfo
 
 object PromoNotificationHelper {
-    const val CHANNEL_ID = "huequitas_combo_promos"
+    const val CHANNEL_ID = "huequitas_nearby_promo_push"
+    const val LEGACY_CHANNEL_ID = "huequitas_combo_promos"
     const val UPDATE_CHANNEL_ID = "huequitas_app_updates"
     const val EXTRA_HUECA_ID = "extra_hueca_id"
     const val EXTRA_OPEN_PROMOS_TAB = "extra_open_promos_tab"
     private const val PREFS_NAME = "huequitas_promo_prefs"
     private const val KEY_NOTIFIED_SET = "notified_promo_keys"
     private const val KEY_ALERTS_ENABLED = "promo_alerts_enabled"
+    private const val KEY_LAST_LAT = "last_known_lat"
+    private const val KEY_LAST_LNG = "last_known_lng"
     private const val UPDATE_NOTIFICATION_ID = 9001
 
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
+            val pushChannel = NotificationChannel(
                 CHANNEL_ID,
+                "Promociones Push Cercanas",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Alertas push de promociones disponibles cerca de ti y sus códigos promocionales."
+                enableVibration(true)
+            }
+            val legacyChannel = NotificationChannel(
+                LEGACY_CHANNEL_ID,
                 "Promociones y Combos Cercanos",
                 NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
@@ -44,7 +55,8 @@ object PromoNotificationHelper {
                 description = "Notifica cuando hay una nueva versión publicada en GitHub."
             }
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-            manager?.createNotificationChannel(channel)
+            manager?.createNotificationChannel(pushChannel)
+            manager?.createNotificationChannel(legacyChannel)
             manager?.createNotificationChannel(updateChannel)
         }
     }
@@ -72,6 +84,54 @@ object PromoNotificationHelper {
             .apply()
     }
 
+    fun saveLastKnownLocation(context: Context, latitude: Double, longitude: Double) {
+        if (latitude !in -90.0..90.0 || longitude !in -180.0..180.0) return
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_LAST_LAT, latitude.toString())
+            .putString(KEY_LAST_LNG, longitude.toString())
+            .apply()
+    }
+
+    fun getLastKnownLocation(context: Context): GeoPoint? {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val lat = prefs.getString(KEY_LAST_LAT, null)?.toDoubleOrNull() ?: return null
+        val lng = prefs.getString(KEY_LAST_LNG, null)?.toDoubleOrNull() ?: return null
+        return GeoPoint(lat, lng)
+    }
+
+    fun formatNearbyPromoMessage(item: HuecaWithDistance): String {
+        val hueca = item.hueca
+        val discountPrefix = if (hueca.promoDiscountPercent > 0L) {
+            "-${hueca.promoDiscountPercent}% "
+        } else {
+            ""
+        }
+        val title = "$discountPrefix${hueca.promoTitle.ifBlank { "Combo con descuento" }}"
+        val distanceInfo = "A ${GeoUtils.formatDistance(item.distanceKm)} (${hueca.neighborhood})"
+        val code = hueca.cleanPromoCode
+        return if (code != null) {
+            "$title • Código: $code • $distanceInfo"
+        } else {
+            "$title • $distanceInfo"
+        }
+    }
+
+    fun formatExternalPromoMessage(promo: DetectedPromo): String {
+        val base = if (promo.body.isNotBlank()) {
+            "${promo.title} — ${promo.body}"
+        } else {
+            promo.title
+        }
+        val code = promo.promoCode?.trim()?.takeIf { it.isNotEmpty() }
+        return if (code != null) {
+            "Código promo: $code • $base"
+        } else {
+            base
+        }
+    }
+
     fun notifyNearbyPromosIfNeeded(context: Context, nearbyPromos: List<HuecaWithDistance>) {
         if (nearbyPromos.isEmpty()) return
         if (!isAlertsEnabled(context) || !hasNotificationPermission(context)) return
@@ -82,9 +142,10 @@ object PromoNotificationHelper {
         val manager = NotificationManagerCompat.from(context)
         var changed = false
 
-        nearbyPromos.take(3).forEach { item ->
+        nearbyPromos.take(4).forEach { item ->
             val hueca = item.hueca
-            val signature = "${hueca.id}|${hueca.promoDiscountPercent}|${hueca.promoTitle}"
+            val promoCode = hueca.cleanPromoCode
+            val signature = "${hueca.id}|${hueca.promoDiscountPercent}|${hueca.promoTitle}|${promoCode.orEmpty()}"
             if (signature !in alreadyNotified) {
                 val intent = Intent(context, MainActivity::class.java).apply {
                     flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -97,25 +158,33 @@ object PromoNotificationHelper {
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
 
-                val discountPrefix = if (hueca.promoDiscountPercent > 0L) {
-                    "-${hueca.promoDiscountPercent}% "
+                val body = formatNearbyPromoMessage(item)
+                val titleText = if (promoCode != null) {
+                    "Promo cerca en ${hueca.name} • Código $promoCode"
                 } else {
-                    ""
+                    "Promo cerca en ${hueca.name}"
                 }
-                val body = "$discountPrefix${hueca.promoTitle.ifBlank { "Combo con descuento" }} • A ${GeoUtils.formatDistance(item.distanceKm)} (${hueca.neighborhood})"
 
-                val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+                val builder = NotificationCompat.Builder(context, CHANNEL_ID)
                     .setSmallIcon(R.mipmap.ic_launcher)
-                    .setContentTitle("Combo cerca en ${hueca.name}")
+                    .setContentTitle(titleText)
                     .setContentText(body)
                     .setStyle(NotificationCompat.BigTextStyle().bigText(body))
-                    .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setCategory(NotificationCompat.CATEGORY_RECOMMENDATION)
                     .setAutoCancel(true)
                     .setContentIntent(pendingIntent)
-                    .build()
+
+                if (promoCode != null) {
+                    builder.addAction(
+                        android.R.drawable.ic_menu_share,
+                        "Copiar código $promoCode",
+                        buildCopyCodePendingIntent(context, hueca.id.hashCode() + 31, promoCode)
+                    )
+                }
 
                 try {
-                    manager.notify(hueca.id.hashCode(), notification)
+                    manager.notify(hueca.id.hashCode(), builder.build())
                     alreadyNotified.add(signature)
                     changed = true
                 } catch (_: SecurityException) {
@@ -144,27 +213,54 @@ object PromoNotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val bodyText = if (promo.body.isNotBlank()) {
-            "${promo.title} — ${promo.body}"
+        val promoCode = promo.promoCode?.trim()?.takeIf { it.isNotEmpty() }
+        val bodyText = formatExternalPromoMessage(promo)
+        val titleText = if (promoCode != null) {
+            "${promo.discountBadge} en ${promo.sourceAppName} • Código: $promoCode"
         } else {
-            promo.title
+            "${promo.discountBadge} en ${promo.sourceAppName}"
         }
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("${promo.discountBadge} en ${promo.sourceAppName}")
+            .setContentTitle(titleText)
             .setContentText(bodyText)
             .setStyle(NotificationCompat.BigTextStyle().bigText(bodyText))
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_RECOMMENDATION)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
-            .build()
+
+        if (promoCode != null) {
+            builder.addAction(
+                android.R.drawable.ic_menu_share,
+                "Copiar código $promoCode",
+                buildCopyCodePendingIntent(context, promo.id.hashCode() + 31, promoCode)
+            )
+        }
 
         try {
-            NotificationManagerCompat.from(context).notify(promo.id.hashCode(), notification)
+            NotificationManagerCompat.from(context).notify(promo.id.hashCode(), builder.build())
         } catch (_: SecurityException) {
             // Permission revoked concurrently
         }
+    }
+
+    private fun buildCopyCodePendingIntent(
+        context: Context,
+        requestCode: Int,
+        promoCode: String
+    ): PendingIntent {
+        val copyIntent = Intent(context, PromoCodeCopyReceiver::class.java).apply {
+            action = PromoCodeCopyReceiver.ACTION_COPY_PROMO_CODE
+            putExtra(PromoCodeCopyReceiver.EXTRA_PROMO_CODE, promoCode)
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            requestCode,
+            copyIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
     }
 
     fun notifyAppUpdateRequired(context: Context, update: AppUpdateInfo) {

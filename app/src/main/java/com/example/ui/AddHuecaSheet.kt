@@ -80,6 +80,7 @@ fun AddHuecaSheet(
         promoActive: Boolean,
         promoTitle: String,
         promoDiscountPercent: Int,
+        promoCode: String?,
         googleMapsLink: String?,
         latitude: Double,
         longitude: Double,
@@ -102,6 +103,7 @@ fun AddHuecaSheet(
     var promoActive by remember { mutableStateOf(false) }
     var promoTitle by remember { mutableStateOf("") }
     var promoDiscountPercent by remember { mutableIntStateOf(20) }
+    var promoCode by remember { mutableStateOf("") }
     var googleMapsLink by remember { mutableStateOf("") }
     var selectedCuisine by remember { mutableStateOf(CuisineType.TIPICA) }
     var selectedPrice by remember { mutableStateOf(PriceRange.BUDGET) }
@@ -388,6 +390,23 @@ fun AddHuecaSheet(
                                 )
                             }
                         }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = promoCode,
+                            onValueChange = { raw ->
+                                if (raw.length <= 40) {
+                                    promoCode = raw.uppercase(java.util.Locale.US).replace(" ", "")
+                                }
+                            },
+                            label = { Text("Código promocional (opcional)") },
+                            placeholder = { Text("Ej. HUECA20") },
+                            supportingText = {
+                                Text("Si existe un cupón, aparecerá en las alertas push para copiarlo")
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth().testTag("input_promo_code")
+                        )
                     }
                 }
             }
@@ -498,6 +517,7 @@ fun AddHuecaSheet(
                         promoActive,
                         promoTitle,
                         promoDiscountPercent,
+                        promoCode.trim().takeIf { it.isNotEmpty() },
                         googleMapsLink,
                         pickedLocation.latitude,
                         pickedLocation.longitude,
