@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">Huequitas</string>
+    <string name="tagline_urban">Sabores escondidos a cualquier hora</string>
+    <string name="sign_in_google">Continuar con Google</string>
+    <string name="nav_map">Mapa</string>
+    <string name="nav_nearby">Cercanas</string>
+    <string name="nav_promos">Promos</string>
+    <string name="nav_favorites">Guardadas</string>
+    <string name="action_register_hueca">Nueva Huequita</string>
+    <string name="action_open_google_maps">Google Maps</string>
+    <string name="action_open_maps">Mapas</string>
+    <string name="action_open_waze">Waze</string>
+</resources>

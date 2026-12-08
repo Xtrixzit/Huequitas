@@ -1,0 +1,217 @@
+{
+  "entities": {
+    "Hueca": {
+      "title": "Hueca",
+      "description": "Hidden street-food spot or neighborhood restaurant registered by a user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID of the user who registered the hueca."
+        },
+        "authorName": {
+          "type": "string",
+          "description": "Display name of the author."
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["public"],
+          "description": "Public discovery marker for community listing."
+        },
+        "name": {
+          "type": "string",
+          "description": "Name of the restaurant or hueca."
+        },
+        "cuisine": {
+          "type": "string",
+          "enum": ["PARRILLA", "MARISCOS", "TIPICA", "TACOS", "BURGERS", "ASIATICA", "CAFES", "NOCTURNA"],
+          "description": "Cuisine category."
+        },
+        "priceRange": {
+          "type": "string",
+          "enum": ["$", "$$", "$$$"],
+          "description": "Price tier."
+        },
+        "neighborhood": {
+          "type": "string",
+          "description": "Barrio or zone name."
+        },
+        "address": {
+          "type": "string",
+          "description": "Street address or reference point."
+        },
+        "description": {
+          "type": "string",
+          "description": "Short description of what makes this place special."
+        },
+        "hoursText": {
+          "type": "string",
+          "description": "Opening hours text."
+        },
+        "open24h": {
+          "type": "boolean",
+          "description": "Whether the hueca is open 24 hours or late night."
+        },
+        "promoActive": {
+          "type": "boolean",
+          "description": "Whether the hueca currently offers a combo promotion or discount."
+        },
+        "promoTitle": {
+          "type": "string",
+          "description": "Description of the combo promotion or discount."
+        },
+        "promoDiscountPercent": {
+          "type": "integer",
+          "description": "Combo discount percentage (0-90)."
+        },
+        "googleMapsLink": {
+          "type": "string",
+          "description": "Optional Google Maps URL or Place ID for direct review linking."
+        },
+        "latitude": {
+          "type": "number",
+          "description": "WGS84 latitude."
+        },
+        "longitude": {
+          "type": "number",
+          "description": "WGS84 longitude."
+        },
+        "photoBase64": {
+          "type": "string",
+          "description": "Optional compressed JPEG photo encoded in Base64."
+        },
+        "ratingSum": {
+          "type": "number",
+          "description": "Sum of all review star ratings."
+        },
+        "reviewCount": {
+          "type": "integer",
+          "description": "Total number of reviews."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "authorName",
+        "visibility",
+        "name",
+        "cuisine",
+        "priceRange",
+        "neighborhood",
+        "address",
+        "description",
+        "hoursText",
+        "open24h",
+        "promoActive",
+        "promoTitle",
+        "promoDiscountPercent",
+        "latitude",
+        "longitude",
+        "ratingSum",
+        "reviewCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Review": {
+      "title": "Review",
+      "description": "User review and optional photo for a hueca.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "UID of the reviewer."
+        },
+        "huecaId": {
+          "type": "string",
+          "description": "Parent hueca document ID."
+        },
+        "authorName": {
+          "type": "string",
+          "description": "Display name of the reviewer."
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["public"],
+          "description": "Public visibility marker."
+        },
+        "rating": {
+          "type": "integer",
+          "description": "Star rating from 1 to 5."
+        },
+        "comment": {
+          "type": "string",
+          "description": "Review text."
+        },
+        "photoBase64": {
+          "type": "string",
+          "description": "Optional compressed JPEG photo encoded in Base64."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "huecaId",
+        "authorName",
+        "visibility",
+        "rating",
+        "comment",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Favorite": {
+      "title": "Favorite",
+      "description": "User-bookmarked hueca.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner UID."
+        },
+        "huecaId": {
+          "type": "string",
+          "description": "Bookmarked hueca document ID."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of bookmark creation."
+        }
+      },
+      "required": ["userId", "huecaId", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/huecas/{huecaId}": {
+      "schema": { "$ref": "#/entities/Hueca" },
+      "description": "Community-shared hidden restaurants and street-food spots."
+    },
+    "/huecas/{huecaId}/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/Review" },
+      "description": "User reviews and photos belonging to a hueca."
+    },
+    "/users/{userId}/favorites/{huecaId}": {
+      "schema": { "$ref": "#/entities/Favorite" },
+      "description": "Private user bookmarks for favorite huecas."
+    }
+  }
+}

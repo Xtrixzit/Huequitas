@@ -1,0 +1,6 @@
+{
+  "name": "Huequitas",
+  "description": "Descubre y registra restaurantes escondidos y huecas urbanas con reseñas, fotos, mapa interactivo y navegación directa a Maps y Waze.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

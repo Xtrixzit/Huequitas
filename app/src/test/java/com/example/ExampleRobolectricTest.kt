@@ -1,0 +1,259 @@
+package com.example
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.CuisineType
+import com.example.data.PriceRange
+import com.example.promo.DetectedPromo
+import com.example.promo.DetectedPromoStore
+import com.example.promo.PromoSourceCategory
+import com.example.promo.RecognizedPromoApps
+import com.example.ui.AuthScreen
+import com.example.ui.FilterState
+import com.example.ui.PromosRadarTab
+import com.example.ui.theme.HuequitasTheme
+import com.example.util.GeoUtils
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class ExampleRobolectricTest {
+
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    @Test
+    fun `play store metadata and manifest compliance checks pass`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val appName = context.getString(R.string.app_name)
+        assertEquals("Huequitas", appName)
+        assertEquals("Promos", context.getString(R.string.nav_promos))
+        assertTrue("App name must be <= 30 chars for Google Play", appName.length <= 30)
+        assertFalse("App name must not be ALL CAPS", appName == appName.uppercase())
+
+        @Suppress("DEPRECATION")
+        val pkgInfo = context.packageManager.getPackageInfo(
+            context.packageName,
+            PackageManager.GET_PERMISSIONS or PackageManager.GET_SERVICES or PackageManager.GET_ACTIVITIES
+        )
+
+        assertEquals(36, pkgInfo.applicationInfo?.targetSdkVersion)
+
+        val requestedPermissions = pkgInfo.requestedPermissions?.toSet().orEmpty()
+        val prohibitedPermissions = setOf(
+            Manifest.permission.READ_EXTERNAL_STORAGE,
+            Manifest.permission.WRITE_EXTERNAL_STORAGE,
+            Manifest.permission.READ_MEDIA_IMAGES,
+            Manifest.permission.READ_MEDIA_VIDEO,
+            Manifest.permission.ACCESS_BACKGROUND_LOCATION,
+            "android.permission.QUERY_ALL_PACKAGES",
+            "android.permission.REQUEST_INSTALL_PACKAGES",
+            Manifest.permission.READ_CONTACTS,
+            Manifest.permission.CALL_PHONE,
+            Manifest.permission.READ_SMS
+        )
+        prohibitedPermissions.forEach { forbidden ->
+            assertFalse(
+                "Manifest must not request restricted/prohibited permission: $forbidden",
+                forbidden in requestedPermissions
+            )
+        }
+
+        val launcherIntent = Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_LAUNCHER)
+            setPackage(context.packageName)
+        }
+        @Suppress("DEPRECATION")
+        val resolvedLaunchers = context.packageManager.queryIntentActivities(launcherIntent, 0)
+        assertTrue("MainActivity must resolve as LAUNCHER activity", resolvedLaunchers.isNotEmpty())
+        assertTrue(resolvedLaunchers.any { it.activityInfo.name.endsWith("MainActivity") })
+
+        val listenerService = pkgInfo.services?.firstOrNull {
+            it.name.endsWith("DeliveryPromoListenerService")
+        }
+        assertNotNull("DeliveryPromoListenerService must be declared", listenerService)
+        assertEquals(
+            Manifest.permission.BIND_NOTIFICATION_LISTENER_SERVICE,
+            listenerService?.permission
+        )
+    }
+
+    @Test
+    fun `geo distance calculation and formatting work across locales`() {
+        val samePoint = GeoUtils.haversineDistanceKm(-0.2050, -78.4850, -0.2050, -78.4850)
+        assertEquals(0.0, samePoint, 0.001)
+        assertEquals("10 m", GeoUtils.formatDistance(0.005))
+        assertEquals("450 m", GeoUtils.formatDistance(0.45))
+        assertEquals("2.5 km", GeoUtils.formatDistance(2.5))
+    }
+
+    @Test
+    fun `filter state tracks active custom filters cleanly`() {
+        val empty = FilterState()
+        assertEquals(0, empty.activeFilterCount)
+
+        val custom = FilterState(
+            selectedCuisines = setOf(CuisineType.PARRILLA, CuisineType.NOCTURNA),
+            selectedPrices = setOf(PriceRange.BUDGET),
+            minRating = 4.0,
+            onlyOpen24h = true,
+            onlyWithPromo = true,
+            maxDistanceKm = 3.0
+        )
+        assertEquals(6, custom.activeFilterCount)
+    }
+
+    @Test
+    fun `recognized promo apps detects delivery and store discounts`() {
+        val rappi = RecognizedPromoApps.resolveApp("com.grability.rappi")
+        assertNotNull(rappi)
+        assertEquals("Rappi", rappi?.displayName)
+        assertEquals(PromoSourceCategory.DELIVERY, rappi?.category)
+
+        val kfc = RecognizedPromoApps.resolveApp("com.kfc.latam")
+        assertNotNull(kfc)
+        assertEquals("KFC", kfc?.displayName)
+        assertEquals(PromoSourceCategory.STORE, kfc?.category)
+
+        assertTrue(RecognizedPromoApps.isPromoNotification("¡Combo 2x1 hoy!", "40% de descuento en hamburguesas"))
+        assertEquals("-40%", RecognizedPromoApps.extractDiscountBadge("40% OFF en combos", "Solo hoy"))
+        assertEquals("2x1", RecognizedPromoApps.extractDiscountBadge("Jueves 2x1", "Pide por la app"))
+    }
+
+    @Test
+    fun `detected promo store adds deduplicates removes and clears`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        DetectedPromoStore.clearAll(context)
+
+        val now = System.currentTimeMillis()
+        val first = DetectedPromo(
+            id = "p1",
+            sourcePackage = "com.grability.rappi",
+            sourceAppName = "Rappi",
+            category = PromoSourceCategory.DELIVERY,
+            title = "30% OFF Combo",
+            body = "En locales cercanos",
+            discountBadge = "-30%",
+            detectedAtMillis = now
+        )
+        val duplicate = first.copy(id = "p2", detectedAtMillis = now + 60_000L)
+        val storePromo = DetectedPromo(
+            id = "p3",
+            sourcePackage = "com.kfc.latam",
+            sourceAppName = "KFC",
+            category = PromoSourceCategory.STORE,
+            title = "2x1 Mega Box",
+            body = "Solo hoy",
+            discountBadge = "2x1",
+            detectedAtMillis = now + 120_000L
+        )
+
+        DetectedPromoStore.addOrUpdate(context, first)
+        DetectedPromoStore.addOrUpdate(context, duplicate)
+        DetectedPromoStore.addOrUpdate(context, storePromo)
+
+        val listAfterAdd = DetectedPromoStore.promos.value
+        assertEquals(2, listAfterAdd.size)
+        assertEquals("p3", listAfterAdd[0].id)
+        assertEquals("p2", listAfterAdd[1].id)
+
+        DetectedPromoStore.removePromo(context, "p2")
+        assertEquals(1, DetectedPromoStore.promos.value.size)
+
+        DetectedPromoStore.clearAll(context)
+        assertTrue(DetectedPromoStore.promos.value.isEmpty())
+    }
+
+    @Test
+    fun `auth screen displays branding pills and google sign in button`() {
+        composeRule.setContent {
+            HuequitasTheme {
+                AuthScreen(onAuthSuccess = {})
+            }
+        }
+
+        composeRule.onNodeWithText("Huequitas").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Reseñas a Google").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Promos Delivery y Tiendas").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("google_sign_in_button").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `promos radar tab renders permission prompt and detected promos`() {
+        val sampleDetected = listOf(
+            DetectedPromo(
+                id = "rappi_1",
+                sourcePackage = "com.grability.rappi",
+                sourceAppName = "Rappi",
+                category = PromoSourceCategory.DELIVERY,
+                title = "40% OFF en combos",
+                body = "Aplica en locales participantes",
+                discountBadge = "-40%",
+                detectedAtMillis = System.currentTimeMillis()
+            ),
+            DetectedPromo(
+                id = "kfc_1",
+                sourcePackage = "com.kfc.latam",
+                sourceAppName = "KFC",
+                category = PromoSourceCategory.STORE,
+                title = "Mega Box 2x1",
+                body = "Solo hoy en app",
+                discountBadge = "2x1",
+                detectedAtMillis = System.currentTimeMillis()
+            )
+        )
+
+        composeRule.setContent {
+            HuequitasTheme {
+                PromosRadarTab(
+                    detectedPromos = sampleDetected,
+                    nearbyHuecaPromos = emptyList(),
+                    isListenerPermissionGranted = false,
+                    onOpenListenerSettings = {},
+                    onDismissDetectedPromo = {},
+                    onClearAllDetectedPromos = {},
+                    onOpenHuecaDetails = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("enable_promo_listener_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("promos_radar_list").performScrollToNode(hasText("40% OFF en combos"))
+        composeRule.onNodeWithText("40% OFF en combos").assertIsDisplayed()
+        composeRule.onNodeWithTag("promos_radar_list").performScrollToNode(hasText("Mega Box 2x1"))
+        composeRule.onNodeWithText("Mega Box 2x1").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("promos_radar_list").performScrollToNode(hasTestTag("promo_filter_DELIVERY"))
+        composeRule.onNodeWithTag("promo_filter_DELIVERY").performClick()
+        composeRule.onNodeWithTag("promos_radar_list").performScrollToNode(hasText("40% OFF en combos"))
+        composeRule.onNodeWithText("40% OFF en combos").assertIsDisplayed()
+    }
+
+    @Test
+    fun `main activity launches without crashing`() {
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        val activity = controller.get()
+        assertNotNull(activity)
+    }
+}

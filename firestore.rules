@@ -1,0 +1,179 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidCuisine(cuisine) {
+      return cuisine in ['PARRILLA', 'MARISCOS', 'TIPICA', 'TACOS', 'BURGERS', 'ASIATICA', 'CAFES', 'NOCTURNA'];
+    }
+
+    function isValidPriceRange(priceRange) {
+      return priceRange in ['$', '$$', '$$$'];
+    }
+
+    function isValidHueca(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80 &&
+             data.visibility == 'public' &&
+             data.name is string && data.name.size() >= 2 && data.name.size() <= 80 &&
+             data.cuisine is string && isValidCuisine(data.cuisine) &&
+             data.priceRange is string && isValidPriceRange(data.priceRange) &&
+             data.neighborhood is string && data.neighborhood.size() >= 1 && data.neighborhood.size() <= 80 &&
+             data.address is string && data.address.size() >= 2 && data.address.size() <= 160 &&
+             data.description is string && data.description.size() <= 500 &&
+             data.hoursText is string && data.hoursText.size() >= 1 && data.hoursText.size() <= 60 &&
+             data.open24h is bool &&
+             data.promoActive is bool &&
+             data.promoTitle is string && data.promoTitle.size() <= 100 &&
+             data.promoDiscountPercent is int && data.promoDiscountPercent >= 0 && data.promoDiscountPercent <= 90 &&
+             (!('googleMapsLink' in data) || (data.googleMapsLink is string && data.googleMapsLink.size() <= 300)) &&
+             data.latitude is number && data.latitude >= -90.0 && data.latitude <= 90.0 &&
+             data.longitude is number && data.longitude >= -180.0 && data.longitude <= 180.0 &&
+             data.ratingSum is number && data.ratingSum >= 0 &&
+             data.reviewCount is int && data.reviewCount >= 0 &&
+             (!('photoBase64' in data) || (data.photoBase64 is string && data.photoBase64.size() <= 350000));
+    }
+
+    function isValidReview(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.huecaId is string && isValidId(data.huecaId) &&
+             data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80 &&
+             data.visibility == 'public' &&
+             data.rating is int && data.rating >= 1 && data.rating <= 5 &&
+             data.comment is string && data.comment.size() >= 1 && data.comment.size() <= 500 &&
+             (!('photoBase64' in data) || (data.photoBase64 is string && data.photoBase64.size() <= 350000));
+    }
+
+    match /huecas/{huecaId} {
+      allow get: if isSignedIn() && isValidId(huecaId) &&
+                    (existing().visibility == 'public' || existing().userId == request.auth.uid);
+
+      allow list: if isSignedIn() && resource.data.visibility == 'public';
+
+      allow create: if isSignedIn() &&
+                       isValidId(huecaId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'userId', 'authorName', 'visibility', 'name', 'cuisine', 'priceRange',
+                         'neighborhood', 'address', 'description', 'hoursText', 'open24h',
+                         'promoActive', 'promoTitle', 'promoDiscountPercent',
+                         'latitude', 'longitude', 'ratingSum', 'reviewCount', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'authorName', 'visibility', 'name', 'cuisine', 'priceRange',
+                         'neighborhood', 'address', 'description', 'hoursText', 'open24h',
+                         'promoActive', 'promoTitle', 'promoDiscountPercent', 'googleMapsLink',
+                         'latitude', 'longitude', 'photoBase64', 'ratingSum', 'reviewCount',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidHueca(incoming()) &&
+                       incoming().reviewCount >= 0 && incoming().reviewCount <= 1 &&
+                       incoming().ratingSum >= 0 && incoming().ratingSum <= 5 &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time;
+
+      allow update: if isSignedIn() &&
+                       isValidId(huecaId) &&
+                       isValidHueca(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().visibility == existing().visibility &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       (
+                         (existing().userId == request.auth.uid &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'name', 'cuisine', 'priceRange', 'neighborhood', 'address',
+                            'description', 'hoursText', 'open24h', 'promoActive', 'promoTitle',
+                            'promoDiscountPercent', 'googleMapsLink', 'latitude', 'longitude',
+                            'photoBase64', 'updatedAt'
+                          ])) ||
+                         (incoming().diff(existing()).affectedKeys().hasOnly([
+                            'ratingSum', 'reviewCount', 'updatedAt'
+                          ]) &&
+                          incoming().reviewCount == existing().reviewCount + 1 &&
+                          incoming().ratingSum >= existing().ratingSum + 1 &&
+                          incoming().ratingSum <= existing().ratingSum + 5)
+                       );
+
+      allow delete: if isSignedIn() && isValidId(huecaId) && existing().userId == request.auth.uid;
+
+      match /reviews/{reviewId} {
+        allow get: if isSignedIn() && isValidId(huecaId) && isValidId(reviewId) &&
+                      (existing().visibility == 'public' || existing().userId == request.auth.uid);
+
+        allow list: if isSignedIn() && isValidId(huecaId) && resource.data.visibility == 'public';
+
+        allow create: if isSignedIn() &&
+                         isValidId(huecaId) &&
+                         isValidId(reviewId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().huecaId == huecaId &&
+                         incoming().keys().hasAll([
+                           'userId', 'huecaId', 'authorName', 'visibility',
+                           'rating', 'comment', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'huecaId', 'authorName', 'visibility',
+                           'rating', 'comment', 'photoBase64', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidReview(incoming()) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         exists(/databases/$(database)/documents/huecas/$(huecaId));
+
+        allow update: if isSignedIn() &&
+                         isValidId(huecaId) &&
+                         isValidId(reviewId) &&
+                         existing().userId == request.auth.uid &&
+                         incoming().userId == existing().userId &&
+                         incoming().huecaId == existing().huecaId &&
+                         incoming().visibility == existing().visibility &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidReview(incoming()) &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'rating', 'comment', 'photoBase64', 'updatedAt'
+                         ]);
+
+        allow delete: if isSignedIn() && isValidId(huecaId) && isValidId(reviewId) &&
+                         existing().userId == request.auth.uid;
+      }
+    }
+
+    match /users/{userId}/favorites/{huecaId} {
+      allow get: if isSignedIn() && request.auth.uid == userId && isValidId(huecaId);
+      allow list: if isSignedIn() && request.auth.uid == userId;
+
+      allow create: if isSignedIn() &&
+                       request.auth.uid == userId &&
+                       isValidId(huecaId) &&
+                       incoming().userId == userId &&
+                       incoming().huecaId == huecaId &&
+                       incoming().keys().hasAll(['userId', 'huecaId', 'createdAt']) &&
+                       incoming().keys().hasOnly(['userId', 'huecaId', 'createdAt']) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       exists(/databases/$(database)/documents/huecas/$(huecaId));
+
+      allow delete: if isSignedIn() && request.auth.uid == userId && isValidId(huecaId);
+    }
+  }
+}
