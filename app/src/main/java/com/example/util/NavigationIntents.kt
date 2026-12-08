@@ -116,6 +116,34 @@ object NavigationIntents {
         }
     }
 
+    fun openNearbyStoreInMaps(
+        context: Context,
+        storeQuery: String,
+        userLocation: GeoPoint?
+    ) {
+        val cleanQuery = storeQuery.trim().ifBlank { "Restaurantes" }
+        val encodedQuery = Uri.encode(cleanQuery)
+        val geoUri = if (userLocation != null) {
+            Uri.parse("geo:${userLocation.latitude},${userLocation.longitude}?q=$encodedQuery")
+        } else {
+            Uri.parse("geo:0,0?q=$encodedQuery")
+        }
+        val mapsIntent = Intent(Intent.ACTION_VIEW, geoUri).apply {
+            setPackage("com.google.android.apps.maps")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            context.startActivity(mapsIntent)
+        } catch (_: ActivityNotFoundException) {
+            val webQuery = if (userLocation != null) {
+                "https://www.google.com/maps/search/?api=1&query=$encodedQuery&center=${userLocation.latitude},${userLocation.longitude}"
+            } else {
+                "https://www.google.com/maps/search/?api=1&query=$encodedQuery"
+            }
+            openBrowserFallback(context, Uri.parse(webQuery))
+        }
+    }
+
     private fun openBrowserFallback(context: Context, uri: Uri) {
         try {
             val intent = Intent(Intent.ACTION_VIEW, uri).apply {

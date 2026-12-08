@@ -153,4 +153,171 @@ object RecognizedPromoApps {
         }
         return "PROMO"
     }
+
+    data class OrderAppOption(
+        val id: String,
+        val displayName: String,
+        val category: PromoSourceCategory,
+        val packageNames: List<String>,
+        val isInstalled: Boolean,
+        val isSourceApp: Boolean = false
+    )
+
+    private data class KnownAppCatalogEntry(
+        val id: String,
+        val displayName: String,
+        val category: PromoSourceCategory,
+        val packageNames: List<String>
+    )
+
+    private val deliveryCatalog = listOf(
+        KnownAppCatalogEntry("rappi", "Rappi", PromoSourceCategory.DELIVERY, listOf("com.grability.rappi")),
+        KnownAppCatalogEntry("ubereats", "Uber Eats", PromoSourceCategory.DELIVERY, listOf("com.ubercab.eats")),
+        KnownAppCatalogEntry("pedidosya", "PedidosYa", PromoSourceCategory.DELIVERY, listOf("com.pedidosya", "com.pedidosya.android")),
+        KnownAppCatalogEntry("didifood", "DiDi Food", PromoSourceCategory.DELIVERY, listOf("com.xiaojukeji.didi.food.customer", "com.didiglobal.passenger")),
+        KnownAppCatalogEntry("doordash", "DoorDash", PromoSourceCategory.DELIVERY, listOf("com.dd.doordash")),
+        KnownAppCatalogEntry("glovo", "Glovo", PromoSourceCategory.DELIVERY, listOf("com.glovo")),
+        KnownAppCatalogEntry("ifood", "iFood", PromoSourceCategory.DELIVERY, listOf("br.com.brainweb.ifood"))
+    )
+
+    private val storeCatalog = listOf(
+        KnownAppCatalogEntry("kfc", "KFC", PromoSourceCategory.STORE, listOf("com.kfc.latam", "com.yum.kfc", "com.kfc.ec", "com.kfc.pe", "com.kfc.co")),
+        KnownAppCatalogEntry("mcdonalds", "McDonald's", PromoSourceCategory.STORE, listOf("com.mcdonalds.app", "com.mcdonalds.mobileapp")),
+        KnownAppCatalogEntry("burgerking", "Burger King", PromoSourceCategory.STORE, listOf("com.burgerking.latam", "com.emn8.mobilem8.nativeapp.bk")),
+        KnownAppCatalogEntry("dominos", "Domino's Pizza", PromoSourceCategory.STORE, listOf("com.dominospizza", "com.dominos.latam")),
+        KnownAppCatalogEntry("pizzahut", "Pizza Hut", PromoSourceCategory.STORE, listOf("com.pizzahut", "com.yum.pizzahut")),
+        KnownAppCatalogEntry("papajohns", "Papa John's", PromoSourceCategory.STORE, listOf("com.papajohns.android")),
+        KnownAppCatalogEntry("starbucks", "Starbucks", PromoSourceCategory.STORE, listOf("com.starbucks.mobilecard", "com.starbucks.latam")),
+        KnownAppCatalogEntry("juanvaldez", "Juan Valdez", PromoSourceCategory.STORE, listOf("com.juanvaldez.app")),
+        KnownAppCatalogEntry("subway", "Subway", PromoSourceCategory.STORE, listOf("com.subway.mobile.subwayapp03")),
+        KnownAppCatalogEntry("popeyes", "Popeyes", PromoSourceCategory.STORE, listOf("com.popeyes.android")),
+        KnownAppCatalogEntry("littlecaesars", "Little Caesars", PromoSourceCategory.STORE, listOf("com.littlecaesars")),
+        KnownAppCatalogEntry("dunkin", "Dunkin'", PromoSourceCategory.STORE, listOf("com.dunkinbrands.otgo"))
+    )
+
+    fun extractStoreQuery(promo: DetectedPromo): String {
+        if (promo.category == PromoSourceCategory.STORE) {
+            return promo.sourceAppName
+        }
+        val combined = "${promo.title} ${promo.body}"
+        val matchedStore = storeCatalog.firstOrNull { entry ->
+            combined.contains(entry.displayName, ignoreCase = true) ||
+                combined.contains(entry.id, ignoreCase = true)
+        }
+        if (matchedStore != null) {
+            return matchedStore.displayName
+        }
+        val merchantMatch = Regex(
+            "(?:en|de)\\s+([A-ZÁÉÍÓÚÑ][A-Za-zÁÉÍÓÚáéíóúÑñ0-9'&\\- ]{2,28})"
+        ).find(promo.title)?.groupValues?.getOrNull(1)?.trim()
+        if (!merchantMatch.isNullOrBlank() &&
+            !merchantMatch.equals("combos", ignoreCase = true) &&
+            !merchantMatch.equals("tu pedido", ignoreCase = true)
+        ) {
+            return merchantMatch
+        }
+        return promo.title.ifBlank { promo.sourceAppName }
+    }
+
+    fun buildOrderOptionsForPromo(
+        context: android.content.Context,
+        sourcePackage: String? = null,
+        sourceAppName: String? = null,
+        sourceCategory: PromoSourceCategory? = null,
+        promoText: String? = null
+    ): List<OrderAppOption> {
+        val pm = context.packageManager
+        fun isAnyInstalled(pkgs: List<String>): Boolean =
+            pkgs.any { pkg -> pm.getLaunchIntentForPackage(pkg) != null }
+
+        val options = mutableListOf<OrderAppOption>()
+
+        // If promo came from a specific store app (or mentions one), highlight its store app option
+        val matchingStore = storeCatalog.firstOrNull { entry ->
+            (sourcePackage != null && sourcePackage in entry.packageNames) ||
+                (!sourceAppName.isNullOrBlank() && entry.displayName.equals(sourceAppName, ignoreCase = true)) ||
+                (!promoText.isNullOrBlank() && promoText.contains(entry.displayName, ignoreCase = true))
+        }
+        if (matchingStore != null) {
+            options.add(
+                OrderAppOption(
+                    id = matchingStore.id,
+                    displayName = matchingStore.displayName,
+                    category = PromoSourceCategory.STORE,
+                    packageNames = matchingStore.packageNames,
+                    isInstalled = isAnyInstalled(matchingStore.packageNames),
+                    isSourceApp = true
+                )
+            )
+        } else if (sourceCategory == PromoSourceCategory.STORE && !sourcePackage.isNullOrBlank() && !sourceAppName.isNullOrBlank()) {
+            val pkgs = listOf(sourcePackage)
+            options.add(
+                OrderAppOption(
+                    id = sourcePackage,
+                    displayName = sourceAppName,
+                    category = PromoSourceCategory.STORE,
+                    packageNames = pkgs,
+                    isInstalled = isAnyInstalled(pkgs),
+                    isSourceApp = true
+                )
+            )
+        }
+
+        // Add all delivery apps (prioritizing source delivery app first, then installed ones)
+        val deliveryOptions = deliveryCatalog.map { entry ->
+            val isSource = (sourcePackage != null && sourcePackage in entry.packageNames) ||
+                (!sourceAppName.isNullOrBlank() && entry.displayName.equals(sourceAppName, ignoreCase = true))
+            OrderAppOption(
+                id = entry.id,
+                displayName = entry.displayName,
+                category = PromoSourceCategory.DELIVERY,
+                packageNames = entry.packageNames,
+                isInstalled = isAnyInstalled(entry.packageNames),
+                isSourceApp = isSource
+            )
+        }.sortedWith(
+            compareByDescending<OrderAppOption> { it.isSourceApp }
+                .thenByDescending { it.isInstalled }
+        )
+
+        options.addAll(deliveryOptions)
+        return options
+    }
+
+    fun launchOrderAppOption(context: android.content.Context, option: OrderAppOption) {
+        val pm = context.packageManager
+        val launchIntent = option.packageNames
+            .asSequence()
+            .mapNotNull { pkg -> pm.getLaunchIntentForPackage(pkg) }
+            .firstOrNull()
+
+        if (launchIntent != null) {
+            try {
+                launchIntent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(launchIntent)
+                return
+            } catch (_: Exception) {
+                // Fall through to Play Store
+            }
+        }
+
+        val primaryPackage = option.packageNames.firstOrNull()
+        val storeUri = if (!primaryPackage.isNullOrBlank()) {
+            android.net.Uri.parse("https://play.google.com/store/apps/details?id=$primaryPackage")
+        } else {
+            android.net.Uri.parse("https://play.google.com/store/search?q=${android.net.Uri.encode(option.displayName)}&c=apps")
+        }
+        try {
+            val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, storeUri).apply {
+                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        } catch (_: Exception) {
+            android.widget.Toast.makeText(
+                context,
+                "No se pudo abrir ${option.displayName}",
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
 }

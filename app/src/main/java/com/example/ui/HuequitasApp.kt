@@ -651,7 +651,7 @@ fun HuequitasMainScreen(
                                 isSignedIn = isSignedIn,
                                 selectedPreviewItem = selectedPreviewItem,
                                 topNearbyPromo = topNearbyPromo,
-                                externalPromoCount = detectedExternalPromos.size,
+                                externalPromoCount = detectedExternalPromos.size + nearbyPromos.size,
                                 isListenerPermissionGranted = isListenerPermissionGranted,
                                 onSearchChange = onSearchChangeAction,
                                 onToggleCuisine = onToggleCuisineAction,
@@ -731,6 +731,7 @@ fun HuequitasMainScreen(
                             PromosRadarTab(
                                 detectedPromos = detectedExternalPromos,
                                 nearbyHuecaPromos = nearbyPromos,
+                                userLocation = userLocation,
                                 isListenerPermissionGranted = isListenerPermissionGranted,
                                 onOpenListenerSettings = {
                                     DeliveryPromoListenerService.openNotificationListenerSettings(context)
@@ -1159,9 +1160,8 @@ private fun MapExplorerTab(
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = when {
-                                externalPromoCount > 0 -> "$externalPromoCount promos apps"
-                                isListenerPermissionGranted -> "Radar delivery activo"
-                                else -> "Radar delivery"
+                                externalPromoCount > 0 -> "$externalPromoCount promos"
+                                else -> "Promos"
                             },
                             style = MaterialTheme.typography.labelMedium,
                             color = if (isListenerPermissionGranted) {

@@ -409,10 +409,44 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("promos_radar_list").performScrollToNode(hasTestTag("nearby_hueca_promo_code_hueca_promo_1"))
         composeRule.onNodeWithTag("nearby_hueca_promo_code_hueca_promo_1").assertIsDisplayed()
 
-        composeRule.onNodeWithTag("promos_radar_list").performScrollToNode(hasTestTag("promo_filter_DELIVERY"))
-        composeRule.onNodeWithTag("promo_filter_DELIVERY").performClick()
-        composeRule.onNodeWithTag("promos_radar_list").performScrollToNode(hasText("40% OFF en combos"))
-        composeRule.onNodeWithText("40% OFF en combos").assertIsDisplayed()
+        composeRule.onNodeWithTag("promos_radar_list").performScrollToNode(hasTestTag("promo_go_store_kfc_1"))
+        composeRule.onNodeWithTag("promo_go_store_kfc_1").assertIsDisplayed()
+        composeRule.onNodeWithTag("promo_order_app_kfc_1").assertIsDisplayed()
+
+        // Tapping "App o Delivery" opens decision sheet with store app and delivery apps
+        composeRule.onNodeWithTag("promo_order_app_kfc_1").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("order_options_sheet").assertIsDisplayed()
+        composeRule.onNodeWithTag("sheet_go_direct_store_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("order_option_kfc").assertIsDisplayed()
+        composeRule.onNodeWithTag("order_option_rappi").assertIsDisplayed()
+    }
+
+    @Test
+    fun `store query and order app options support store and delivery choices`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val rappiKfcPromo = DetectedPromo(
+            id = "rk1",
+            sourcePackage = "com.grability.rappi",
+            sourceAppName = "Rappi",
+            category = PromoSourceCategory.DELIVERY,
+            title = "35% OFF en KFC",
+            body = "Válido hoy",
+            discountBadge = "-35%",
+            detectedAtMillis = System.currentTimeMillis()
+        )
+        assertEquals("KFC", RecognizedPromoApps.extractStoreQuery(rappiKfcPromo))
+
+        val options = RecognizedPromoApps.buildOrderOptionsForPromo(
+            context = context,
+            sourcePackage = rappiKfcPromo.sourcePackage,
+            sourceAppName = rappiKfcPromo.sourceAppName,
+            sourceCategory = rappiKfcPromo.category,
+            promoText = "${rappiKfcPromo.title} ${rappiKfcPromo.body}"
+        )
+        assertTrue(options.any { it.id == "kfc" && it.category == PromoSourceCategory.STORE })
+        assertTrue(options.any { it.id == "rappi" && it.category == PromoSourceCategory.DELIVERY && it.isSourceApp })
+        assertTrue(options.any { it.id == "ubereats" && it.category == PromoSourceCategory.DELIVERY })
     }
 
     @Test

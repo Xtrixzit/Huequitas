@@ -1,15 +1,10 @@
 package com.example.ui
 
-import android.content.Context
 import android.text.format.DateUtils
-import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -23,28 +18,29 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DeliveryDining
+import androidx.compose.material.icons.filled.Directions
 import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.NotificationsActive
-import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -59,18 +55,41 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.promo.DetectedPromo
 import com.example.promo.PromoSourceCategory
+import com.example.promo.RecognizedPromoApps
+import com.example.util.GeoPoint
 import com.example.util.GeoUtils
+import com.example.util.NavigationIntents
 
 private enum class PromoRadarFilter(val label: String) {
     ALL("Todas"),
-    DELIVERY("Delivery"),
-    STORES("Tiendas")
+    NEARBY_HUECAS("Locales cerca"),
+    STORES("Tiendas"),
+    DELIVERY("Delivery")
+}
+
+private sealed interface OrderPickerTarget {
+    val promoCode: String?
+    val headerTitle: String
+    val subtitle: String
+
+    data class External(val promo: DetectedPromo) : OrderPickerTarget {
+        override val promoCode: String? get() = promo.promoCode
+        override val headerTitle: String get() = "${promo.discountBadge} • ${promo.sourceAppName}"
+        override val subtitle: String get() = promo.title
+    }
+
+    data class HuecaPromo(val item: HuecaWithDistance) : OrderPickerTarget {
+        override val promoCode: String? get() = item.hueca.cleanPromoCode
+        override val headerTitle: String get() = "${item.hueca.promoBadgeText} • ${item.hueca.name}"
+        override val subtitle: String get() = item.hueca.promoTitle.ifBlank { "Combo en promoción" }
+    }
 }
 
 @Composable
 fun PromosRadarTab(
     detectedPromos: List<DetectedPromo>,
     nearbyHuecaPromos: List<HuecaWithDistance>,
+    userLocation: GeoPoint? = null,
     isListenerPermissionGranted: Boolean,
     onOpenListenerSettings: () -> Unit,
     onDismissDetectedPromo: (String) -> Unit,
@@ -79,14 +98,25 @@ fun PromosRadarTab(
 ) {
     val context = LocalContext.current
     var selectedFilter by remember { mutableStateOf(PromoRadarFilter.ALL) }
+    var activeOrderTarget by remember { mutableStateOf<OrderPickerTarget?>(null) }
 
     val filteredDetected = remember(detectedPromos, selectedFilter) {
         when (selectedFilter) {
             PromoRadarFilter.ALL -> detectedPromos
             PromoRadarFilter.DELIVERY -> detectedPromos.filter { it.category == PromoSourceCategory.DELIVERY }
             PromoRadarFilter.STORES -> detectedPromos.filter { it.category == PromoSourceCategory.STORE }
+            PromoRadarFilter.NEARBY_HUECAS -> emptyList()
         }
     }
+
+    val filteredHuecas = remember(nearbyHuecaPromos, selectedFilter) {
+        when (selectedFilter) {
+            PromoRadarFilter.ALL, PromoRadarFilter.NEARBY_HUECAS -> nearbyHuecaPromos
+            PromoRadarFilter.DELIVERY, PromoRadarFilter.STORES -> emptyList()
+        }
+    }
+
+    val totalVisiblePromos = filteredDetected.size + filteredHuecas.size
 
     LazyColumn(
         modifier = Modifier
@@ -98,24 +128,42 @@ fun PromosRadarTab(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Column {
-                Text(
-                    text = "Radar de Promos",
-                    style = MaterialTheme.typography.headlineMedium
-                )
-                Text(
-                    text = "Detecta ofertas de apps de delivery, cadenas reconocidas y huequitas cerca de ti",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Promociones disponibles",
+                        style = MaterialTheme.typography.headlineMedium
+                    )
+                    Text(
+                        text = "Elige si vas directo a la tienda o pides por app",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (!isListenerPermissionGranted) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    OutlinedButton(
+                        onClick = onOpenListenerSettings,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("enable_promo_listener_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.NotificationsActive,
+                            contentDescription = "Activar captura de promos",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Activar", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
             }
-        }
-
-        item {
-            DetectorStatusCard(
-                isGranted = isListenerPermissionGranted,
-                onOpenSettings = onOpenListenerSettings
-            )
         }
 
         item {
@@ -156,236 +204,135 @@ fun PromosRadarTab(
             }
         }
 
-        item {
-            Text(
-                text = "Detectadas de Delivery y Tiendas (${filteredDetected.size})",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-            )
-        }
-
-        if (filteredDetected.isEmpty()) {
+        if (totalVisiblePromos == 0) {
             item {
-                EmptyDetectedPromosCard(isPermissionGranted = isListenerPermissionGranted)
-            }
-        } else {
-            items(filteredDetected, key = { it.id }) { promo ->
-                DetectedPromoCard(
-                    promo = promo,
-                    onOpenSourceApp = { launchRecognizedApp(context, promo) },
-                    onDismiss = { onDismissDetectedPromo(promo.id) }
+                EmptyPromosCard(
+                    isPermissionGranted = isListenerPermissionGranted,
+                    onOpenSettings = onOpenListenerSettings
                 )
             }
-        }
-
-        item {
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = "Combos en Huecas Cercanas (${nearbyHuecaPromos.size})",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-            )
-        }
-
-        if (nearbyHuecaPromos.isEmpty()) {
-            item {
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.LocalOffer,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text(
-                            text = "No hay huecas a menos de 5 km con combos activos ahora mismo.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
         } else {
-            items(nearbyHuecaPromos, key = { "hueca_promo_${it.hueca.id}" }) { item ->
-                NearbyHuecaPromoCard(
-                    item = item,
-                    onOpenDetails = { onOpenHuecaDetails(item) }
-                )
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun DetectorStatusCard(
-    isGranted: Boolean,
-    onOpenSettings: () -> Unit
-) {
-    val monitoredBrands = remember {
-        listOf(
-            "Rappi", "Uber Eats", "PedidosYa", "DiDi Food",
-            "McDonald's", "KFC", "Burger King", "Domino's",
-            "Pizza Hut", "Starbucks", "Juan Valdez", "Subway"
-        )
-    }
-    Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = if (isGranted) {
-            MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f)
-        } else {
-            MaterialTheme.colorScheme.secondaryContainer
-        },
-        border = BorderStroke(
-            1.dp,
-            if (isGranted) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.secondary
-        ),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Surface(
-                    shape = CircleShape,
-                    color = if (isGranted) {
-                        MaterialTheme.colorScheme.tertiary
-                    } else {
-                        MaterialTheme.colorScheme.secondary
-                    },
-                    modifier = Modifier.size(40.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = if (isGranted) {
-                                Icons.Filled.NotificationsActive
-                            } else {
-                                Icons.Filled.NotificationsOff
-                            },
-                            contentDescription = null,
-                            tint = if (isGranted) {
-                                MaterialTheme.colorScheme.onTertiary
-                            } else {
-                                MaterialTheme.colorScheme.onSecondary
-                            }
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = if (isGranted) {
-                                "Detector de apps activo"
-                            } else {
-                                "Activa el detector de promos"
-                            },
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                        )
-                        if (isGranted) {
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Icon(
-                                imageVector = Icons.Filled.CheckCircle,
-                                contentDescription = "Activo",
-                                tint = MaterialTheme.colorScheme.tertiary,
-                                modifier = Modifier.size(18.dp)
+            if (filteredHuecas.isNotEmpty()) {
+                items(filteredHuecas, key = { "hueca_promo_${it.hueca.id}" }) { item ->
+                    NearbyHuecaPromoCard(
+                        item = item,
+                        onOpenDetails = { onOpenHuecaDetails(item) },
+                        onGoDirectToStore = {
+                            NavigationIntents.openGoogleMaps(
+                                context = context,
+                                latitude = item.hueca.latitude,
+                                longitude = item.hueca.longitude,
+                                label = item.hueca.name
                             )
-                        }
-                    }
-                    Text(
-                        text = if (isGranted) {
-                            "Escuchando ofertas de apps de delivery y cadenas reconocidas. Procesamiento 100 % local en tu dispositivo; nunca subimos tus notificaciones."
-                        } else {
-                            "Concede acceso a notificaciones para capturar descuentos y combos apenas lleguen. Procesamiento 100 % local en tu dispositivo; nunca enviamos tus notificaciones a servidores externos."
                         },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        onOrderByApp = {
+                            activeOrderTarget = OrderPickerTarget.HuecaPromo(item)
+                        }
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                monitoredBrands.forEach { brand ->
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                    ) {
-                        Text(
-                            text = brand,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
-                    }
-                }
-            }
-
-            if (!isGranted) {
-                Spacer(modifier = Modifier.height(12.dp))
-                Button(
-                    onClick = onOpenSettings,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("enable_promo_listener_button")
-                ) {
-                    Text("Activar acceso a notificaciones en Ajustes")
-                }
-            } else {
-                Spacer(modifier = Modifier.height(10.dp))
-                OutlinedButton(
-                    onClick = onOpenSettings,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .height(48.dp)
-                        .testTag("manage_promo_listener_button")
-                ) {
-                    Text("Administrar permiso en Ajustes")
+            if (filteredDetected.isNotEmpty()) {
+                items(filteredDetected, key = { it.id }) { promo ->
+                    DetectedPromoCard(
+                        promo = promo,
+                        onGoDirectToStore = {
+                            val storeQuery = RecognizedPromoApps.extractStoreQuery(promo)
+                            NavigationIntents.openNearbyStoreInMaps(
+                                context = context,
+                                storeQuery = storeQuery,
+                                userLocation = userLocation
+                            )
+                        },
+                        onOrderByApp = {
+                            activeOrderTarget = OrderPickerTarget.External(promo)
+                        },
+                        onDismiss = { onDismissDetectedPromo(promo.id) }
+                    )
                 }
             }
         }
     }
+
+    activeOrderTarget?.let { target ->
+        OrderOptionsBottomSheet(
+            target = target,
+            userLocation = userLocation,
+            onGoDirectToStore = {
+                when (target) {
+                    is OrderPickerTarget.HuecaPromo -> {
+                        NavigationIntents.openGoogleMaps(
+                            context = context,
+                            latitude = target.item.hueca.latitude,
+                            longitude = target.item.hueca.longitude,
+                            label = target.item.hueca.name
+                        )
+                    }
+                    is OrderPickerTarget.External -> {
+                        val storeQuery = RecognizedPromoApps.extractStoreQuery(target.promo)
+                        NavigationIntents.openNearbyStoreInMaps(
+                            context = context,
+                            storeQuery = storeQuery,
+                            userLocation = userLocation
+                        )
+                    }
+                }
+                activeOrderTarget = null
+            },
+            onDismiss = { activeOrderTarget = null }
+        )
+    }
 }
 
 @Composable
-private fun EmptyDetectedPromosCard(isPermissionGranted: Boolean) {
+private fun EmptyPromosCard(
+    isPermissionGranted: Boolean,
+    onOpenSettings: () -> Unit
+) {
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("empty_promos_card")
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Filled.LocalOffer,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.secondary
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "No hay promociones activas en este filtro",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                )
+            }
             Text(
                 text = if (isPermissionGranted) {
-                    "Aún no han llegado promos nuevas"
+                    "Apenas aparezca un combo cercano o llegue una promoción de tus apps de tiendas o delivery, la verás aquí."
                 } else {
-                    "Radar esperando autorización"
-                },
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
-            )
-            Text(
-                text = if (isPermissionGranted) {
-                    "Cuando tus apps de delivery (Rappi, Uber Eats, PedidosYa, DiDi Food) o restaurantes (KFC, McDonald's, Burger King, Domino's, Starbucks) envíen un descuento, cupón o 2x1, aparecerá aquí automáticamente."
-                } else {
-                    "Activa el acceso a notificaciones arriba y elige Huequitas para detectar automáticamente promos reales de tus apps instaladas."
+                    "Activa el radar de notificaciones para capturar automáticamente promociones y cupones de tus apps."
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            if (!isPermissionGranted) {
+                Button(
+                    onClick = onOpenSettings,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                ) {
+                    Text("Activar radar de promociones")
+                }
+            }
         }
     }
 }
@@ -393,7 +340,8 @@ private fun EmptyDetectedPromosCard(isPermissionGranted: Boolean) {
 @Composable
 private fun DetectedPromoCard(
     promo: DetectedPromo,
-    onOpenSourceApp: () -> Unit,
+    onGoDirectToStore: () -> Unit,
+    onOrderByApp: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val relativeTime = remember(promo.detectedAtMillis) {
@@ -508,26 +456,17 @@ private fun DetectedPromoCard(
             }
 
             Spacer(modifier = Modifier.height(10.dp))
-            Button(
-                onClick = onOpenSourceApp,
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.secondary,
-                    contentColor = MaterialTheme.colorScheme.onSecondary
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("open_promo_app_${promo.sourcePackage}")
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Abrir ${promo.sourceAppName}")
-            }
+            PromoDecisionActionRow(
+                primaryAppLabel = if (promo.category == PromoSourceCategory.STORE) {
+                    "App o Delivery"
+                } else {
+                    "Pedir por app"
+                },
+                storeButtonTag = "promo_go_store_${promo.id}",
+                orderAppButtonTag = "promo_order_app_${promo.id}",
+                onGoDirectToStore = onGoDirectToStore,
+                onOrderByApp = onOrderByApp
+            )
         }
     }
 }
@@ -535,7 +474,9 @@ private fun DetectedPromoCard(
 @Composable
 private fun NearbyHuecaPromoCard(
     item: HuecaWithDistance,
-    onOpenDetails: () -> Unit
+    onOpenDetails: () -> Unit,
+    onGoDirectToStore: () -> Unit,
+    onOrderByApp: () -> Unit
 ) {
     val hueca = item.hueca
     Surface(
@@ -547,75 +488,310 @@ private fun NearbyHuecaPromoCard(
             .fillMaxWidth()
             .testTag("nearby_hueca_promo_card_${hueca.id}")
     ) {
-        Row(
-            modifier = Modifier.padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.secondary
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = hueca.promoBadgeText,
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onSecondary,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                )
-            }
-            Spacer(modifier = Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = hueca.name,
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = hueca.promoTitle.ifBlank { "Combo con descuento" },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "${GeoUtils.formatDistance(item.distanceKm)} • ${hueca.neighborhood}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                hueca.cleanPromoCode?.let { code ->
-                    Spacer(modifier = Modifier.height(6.dp))
-                    PromoCodeInfoPill(
-                        code = code,
-                        modifier = Modifier.testTag("nearby_hueca_promo_code_${hueca.id}")
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.secondary
+                ) {
+                    Text(
+                        text = hueca.promoBadgeText,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSecondary,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                     )
                 }
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = hueca.name,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = hueca.promoTitle.ifBlank { "Combo con descuento" },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${GeoUtils.formatDistance(item.distanceKm)} • ${hueca.neighborhood}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                    contentDescription = "Ver detalle del local",
+                    tint = MaterialTheme.colorScheme.secondary
+                )
             }
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                contentDescription = "Ver hueca",
-                tint = MaterialTheme.colorScheme.secondary
+
+            hueca.cleanPromoCode?.let { code ->
+                Spacer(modifier = Modifier.height(8.dp))
+                PromoCodeInfoPill(
+                    code = code,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("nearby_hueca_promo_code_${hueca.id}")
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+            PromoDecisionActionRow(
+                primaryAppLabel = "Pedir por app",
+                storeButtonTag = "promo_go_store_hueca_${hueca.id}",
+                orderAppButtonTag = "promo_order_app_hueca_${hueca.id}",
+                onGoDirectToStore = onGoDirectToStore,
+                onOrderByApp = onOrderByApp
             )
         }
     }
 }
 
-private fun launchRecognizedApp(context: Context, promo: DetectedPromo) {
-    val launchIntent = context.packageManager.getLaunchIntentForPackage(promo.sourcePackage)
-    if (launchIntent != null) {
-        try {
-            context.startActivity(launchIntent)
-        } catch (_: Exception) {
-            Toast.makeText(
-                context,
-                "No se pudo abrir ${promo.sourceAppName}",
-                Toast.LENGTH_SHORT
-            ).show()
+@Composable
+private fun PromoDecisionActionRow(
+    primaryAppLabel: String,
+    storeButtonTag: String,
+    orderAppButtonTag: String,
+    onGoDirectToStore: () -> Unit,
+    onOrderByApp: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        OutlinedButton(
+            onClick = onGoDirectToStore,
+            shape = RoundedCornerShape(12.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+            modifier = Modifier
+                .weight(1f)
+                .height(48.dp)
+                .testTag(storeButtonTag)
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Storefront,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = "Ir a tienda",
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
-    } else {
-        Toast.makeText(
-            context,
-            "${promo.sourceAppName} no está disponible en este dispositivo",
-            Toast.LENGTH_SHORT
-        ).show()
+
+        Button(
+            onClick = onOrderByApp,
+            shape = RoundedCornerShape(12.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = MaterialTheme.colorScheme.secondary,
+                contentColor = MaterialTheme.colorScheme.onSecondary
+            ),
+            modifier = Modifier
+                .weight(1f)
+                .height(48.dp)
+                .testTag(orderAppButtonTag)
+        ) {
+            Icon(
+                imageVector = Icons.Filled.DeliveryDining,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = primaryAppLabel,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun OrderOptionsBottomSheet(
+    target: OrderPickerTarget,
+    userLocation: GeoPoint?,
+    onGoDirectToStore: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    val options = remember(target, context) {
+        when (target) {
+            is OrderPickerTarget.External -> RecognizedPromoApps.buildOrderOptionsForPromo(
+                context = context,
+                sourcePackage = target.promo.sourcePackage,
+                sourceAppName = target.promo.sourceAppName,
+                sourceCategory = target.promo.category,
+                promoText = "${target.promo.title} ${target.promo.body}"
+            )
+            is OrderPickerTarget.HuecaPromo -> RecognizedPromoApps.buildOrderOptionsForPromo(
+                context = context,
+                sourceAppName = target.item.hueca.name,
+                promoText = "${target.item.hueca.name} ${target.item.hueca.promoTitle}"
+            )
+        }
+    }
+
+    val storeOptions = options.filter { it.category == PromoSourceCategory.STORE }
+    val deliveryOptions = options.filter { it.category == PromoSourceCategory.DELIVERY }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp)
+                .testTag("order_options_sheet"),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "¿Cómo quieres aprovechar esta promo?",
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+            )
+            Text(
+                text = "${target.headerTitle} — ${target.subtitle}",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            target.promoCode?.let { code ->
+                PromoCodeInfoPill(
+                    code = code,
+                    labelPrefix = "Toca para copiar código:",
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            OutlinedButton(
+                onClick = onGoDirectToStore,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("sheet_go_direct_store_button")
+            ) {
+                Icon(Icons.Filled.Directions, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (userLocation != null) "Ir directo a la tienda en Maps" else "Buscar tienda en Maps",
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            if (storeOptions.isNotEmpty()) {
+                Text(
+                    text = "App de la tienda",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                )
+                storeOptions.forEach { option ->
+                    OrderOptionRow(
+                        option = option,
+                        onClick = {
+                            RecognizedPromoApps.launchOrderAppOption(context, option)
+                            onDismiss()
+                        }
+                    )
+                }
+            }
+
+            Text(
+                text = "Apps de pedidos a domicilio",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+            )
+            deliveryOptions.forEach { option ->
+                OrderOptionRow(
+                    option = option,
+                    onClick = {
+                        RecognizedPromoApps.launchOrderAppOption(context, option)
+                        onDismiss()
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun OrderOptionRow(
+    option: RecognizedPromoApps.OrderAppOption,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = if (option.isSourceApp) {
+            MaterialTheme.colorScheme.secondaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+        },
+        border = BorderStroke(
+            1.dp,
+            if (option.isSourceApp) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outlineVariant
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("order_option_${option.id}")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = if (option.category == PromoSourceCategory.STORE) {
+                    Icons.Filled.Storefront
+                } else {
+                    Icons.Filled.DeliveryDining
+                },
+                contentDescription = null,
+                tint = if (option.isSourceApp) {
+                    MaterialTheme.colorScheme.secondary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = option.displayName,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                )
+                Text(
+                    text = when {
+                        option.isInstalled && option.isSourceApp -> "Instalada • Origen de la promo"
+                        option.isInstalled -> "Instalada en tu teléfono"
+                        else -> "Abrir en Google Play"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                contentDescription = "Abrir ${option.displayName}",
+                tint = MaterialTheme.colorScheme.primary
+            )
+        }
     }
 }
