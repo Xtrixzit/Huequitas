@@ -10,7 +10,40 @@ import android.widget.Toast
 import com.example.data.Hueca
 
 object NavigationIntents {
+    private val ALLOWED_GOOGLE_MAPS_HOSTS = setOf(
+        "maps.google.com",
+        "www.google.com",
+        "google.com",
+        "maps.app.goo.gl",
+        "goo.gl"
+    )
+    private val PLACE_ID_REGEX = Regex("^[A-Za-z0-9_\\-]{6,120}$")
+
+    fun isValidGoogleMapsLinkOrPlaceId(rawInput: String?): Boolean {
+        val raw = rawInput?.trim().orEmpty()
+        if (raw.isEmpty()) return true
+        if (raw.startsWith("ChIJ") && PLACE_ID_REGEX.matches(raw)) return true
+        val parsed = runCatching { Uri.parse(raw) }.getOrNull() ?: return false
+        val scheme = parsed.scheme?.lowercase() ?: return false
+        if (scheme != "https") return false
+        val host = parsed.host?.lowercase() ?: return false
+        if (host !in ALLOWED_GOOGLE_MAPS_HOSTS) return false
+        if ((host == "www.google.com" || host == "google.com")) {
+            val path = parsed.path.orEmpty()
+            if (!path.startsWith("/maps")) return false
+        }
+        if (host == "goo.gl") {
+            val path = parsed.path.orEmpty()
+            if (!path.startsWith("/maps")) return false
+        }
+        return true
+    }
+
+    private fun isValidCoordinatePair(lat: Double, lng: Double): Boolean =
+        lat.isFinite() && lng.isFinite() && lat in -90.0..90.0 && lng in -180.0..180.0
+
     fun openGoogleMaps(context: Context, latitude: Double, longitude: Double, label: String) {
+        if (!isValidCoordinatePair(latitude, longitude)) return
         val encodedLabel = Uri.encode(label)
         val geoUri = Uri.parse("geo:$latitude,$longitude?q=$latitude,$longitude($encodedLabel)")
         val mapsIntent = Intent(Intent.ACTION_VIEW, geoUri).apply {
@@ -26,6 +59,7 @@ object NavigationIntents {
     }
 
     fun openMapsChooser(context: Context, latitude: Double, longitude: Double, label: String) {
+        if (!isValidCoordinatePair(latitude, longitude)) return
         val encodedLabel = Uri.encode(label)
         val geoUri = Uri.parse("geo:$latitude,$longitude?q=$latitude,$longitude($encodedLabel)")
         val mapIntent = Intent(Intent.ACTION_VIEW, geoUri)
@@ -35,12 +69,13 @@ object NavigationIntents {
         try {
             context.startActivity(chooser)
         } catch (_: ActivityNotFoundException) {
-            val appleMapsWebUri = Uri.parse("https://maps.apple.com/?ll=$latitude,$longitude&q=$encodedLabel")
-            openBrowserFallback(context, appleMapsWebUri)
+            val webFallbackUri = Uri.parse("https://www.google.com/maps/search/?api=1&query=$latitude,$longitude")
+            openBrowserFallback(context, webFallbackUri)
         }
     }
 
     fun openWaze(context: Context, latitude: Double, longitude: Double) {
+        if (!isValidCoordinatePair(latitude, longitude)) return
         val wazeAppUri = Uri.parse("waze://?ll=$latitude,$longitude&navigate=yes")
         val wazeIntent = Intent(Intent.ACTION_VIEW, wazeAppUri).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -73,10 +108,10 @@ object NavigationIntents {
         val placeIdMatch = rawLink?.let {
             Regex("(?:place_id:|placeid=)([A-Za-z0-9_\\-]+)").find(it)?.groupValues?.getOrNull(1)
         }
-        val directPlaceId = if (rawLink != null && rawLink.startsWith("ChIJ") && !rawLink.contains(" ")) {
-            rawLink
-        } else {
-            placeIdMatch
+        val directPlaceId = when {
+            rawLink != null && rawLink.startsWith("ChIJ") && PLACE_ID_REGEX.matches(rawLink) -> rawLink
+            placeIdMatch != null && PLACE_ID_REGEX.matches(placeIdMatch) -> placeIdMatch
+            else -> null
         }
 
         if (!directPlaceId.isNullOrBlank()) {
@@ -87,21 +122,26 @@ object NavigationIntents {
             return
         }
 
-        if (!rawLink.isNullOrBlank() && (rawLink.startsWith("https://") || rawLink.startsWith("http://"))) {
-            val mapsAppIntent = Intent(Intent.ACTION_VIEW, Uri.parse(rawLink)).apply {
+        if (!rawLink.isNullOrBlank() && isValidGoogleMapsLinkOrPlaceId(rawLink) && rawLink.startsWith("https://")) {
+            val validatedUri = Uri.parse(rawLink)
+            val mapsAppIntent = Intent(Intent.ACTION_VIEW, validatedUri).apply {
                 setPackage("com.google.android.apps.maps")
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             try {
                 context.startActivity(mapsAppIntent)
             } catch (_: ActivityNotFoundException) {
-                openBrowserFallback(context, Uri.parse(rawLink))
+                openBrowserFallback(context, validatedUri)
             }
             return
         }
 
         val query = Uri.encode("${hueca.name} ${hueca.neighborhood} ${hueca.address}")
-        val searchUri = Uri.parse("geo:${hueca.latitude},${hueca.longitude}?q=$query")
+        val searchUri = if (isValidCoordinatePair(hueca.latitude, hueca.longitude)) {
+            Uri.parse("geo:${hueca.latitude},${hueca.longitude}?q=$query")
+        } else {
+            Uri.parse("geo:0,0?q=$query")
+        }
         val mapsIntent = Intent(Intent.ACTION_VIEW, searchUri).apply {
             setPackage("com.google.android.apps.maps")
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -123,8 +163,9 @@ object NavigationIntents {
     ) {
         val cleanQuery = storeQuery.trim().ifBlank { "Restaurantes" }
         val encodedQuery = Uri.encode(cleanQuery)
-        val geoUri = if (userLocation != null) {
-            Uri.parse("geo:${userLocation.latitude},${userLocation.longitude}?q=$encodedQuery")
+        val validUserLoc = userLocation?.takeIf { isValidCoordinatePair(it.latitude, it.longitude) }
+        val geoUri = if (validUserLoc != null) {
+            Uri.parse("geo:${validUserLoc.latitude},${validUserLoc.longitude}?q=$encodedQuery")
         } else {
             Uri.parse("geo:0,0?q=$encodedQuery")
         }
@@ -135,8 +176,8 @@ object NavigationIntents {
         try {
             context.startActivity(mapsIntent)
         } catch (_: ActivityNotFoundException) {
-            val webQuery = if (userLocation != null) {
-                "https://www.google.com/maps/search/?api=1&query=$encodedQuery&center=${userLocation.latitude},${userLocation.longitude}"
+            val webQuery = if (validUserLoc != null) {
+                "https://www.google.com/maps/search/?api=1&query=$encodedQuery&center=${validUserLoc.latitude},${validUserLoc.longitude}"
             } else {
                 "https://www.google.com/maps/search/?api=1&query=$encodedQuery"
             }

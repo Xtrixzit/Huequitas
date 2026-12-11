@@ -28,12 +28,14 @@ import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.AddAPhoto
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.RateReview
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -85,6 +87,9 @@ fun HuecaDetailSheet(
     currentUserId: String,
     reviewsState: UiState<List<HuecaReview>>,
     isSubmitting: Boolean,
+    errorMessage: String? = null,
+    isOnline: Boolean = true,
+    onClearError: () -> Unit = {},
     onToggleFavorite: () -> Unit,
     onSubmitReview: (rating: Int, comment: String, photoBase64: String?, shareToGoogle: Boolean, onDone: () -> Unit) -> Unit,
     onUpdatePromo: (promoActive: Boolean, promoTitle: String, discountPercent: Int, promoCode: String?, onDone: () -> Unit) -> Unit,
@@ -103,6 +108,7 @@ fun HuecaDetailSheet(
     var shareToGoogle by remember { mutableStateOf(true) }
     var reviewPhotoBase64 by remember { mutableStateOf<String?>(null) }
     var isProcessingPhoto by remember { mutableStateOf(false) }
+    var photoError by remember { mutableStateOf<String?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
     var showPromoEditor by remember { mutableStateOf(false) }
@@ -120,8 +126,14 @@ fun HuecaDetailSheet(
         onResult = { uri ->
             if (uri != null) {
                 isProcessingPhoto = true
+                photoError = null
                 scope.launch {
-                    reviewPhotoBase64 = ImageUtils.compressUriToBase64(context, uri)
+                    val compressed = ImageUtils.compressUriToBase64(context, uri)
+                    if (compressed == null) {
+                        photoError = "No se pudo procesar la foto seleccionada."
+                    } else {
+                        reviewPhotoBase64 = compressed
+                    }
                     isProcessingPhoto = false
                 }
             }
@@ -308,6 +320,78 @@ fun HuecaDetailSheet(
                 }
             }
 
+            if (!isOnline) {
+                Spacer(modifier = Modifier.height(12.dp))
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("detail_offline_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.WifiOff,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Sin conexión a internet. Conéctate para publicar reseñas o actualizar promos.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                    }
+                }
+            }
+
+            if (!errorMessage.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("detail_error_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.ErrorOutline,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = errorMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = onClearError,
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = "Cerrar aviso",
+                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
             if (hueca.promoActive) {
                 Spacer(modifier = Modifier.height(12.dp))
                 Surface(
@@ -445,9 +529,9 @@ fun HuecaDetailSheet(
                                 OutlinedTextField(
                                     value = editPromoCode,
                                     onValueChange = { raw ->
-                                        if (raw.length <= 40) {
-                                            editPromoCode = raw.uppercase(java.util.Locale.US).replace(" ", "")
-                                        }
+                                        editPromoCode = raw.uppercase(java.util.Locale.US)
+                                            .filter { it.isLetterOrDigit() || it == '_' || it == '-' }
+                                            .take(40)
                                     },
                                     label = { Text("Código promocional (opcional)") },
                                     placeholder = { Text("Ej. HUECA20") },
@@ -459,6 +543,7 @@ fun HuecaDetailSheet(
                             Spacer(modifier = Modifier.height(8.dp))
                             Button(
                                 onClick = {
+                                    onClearError()
                                     onUpdatePromo(
                                         editPromoActive,
                                         editPromoTitle,
@@ -468,7 +553,7 @@ fun HuecaDetailSheet(
                                         showPromoEditor = false
                                     }
                                 },
-                                enabled = (!editPromoActive || editPromoTitle.trim().isNotEmpty()) && !isSubmitting,
+                                enabled = isOnline && (!editPromoActive || editPromoTitle.trim().isNotEmpty()) && !isSubmitting,
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
@@ -602,6 +687,15 @@ fun HuecaDetailSheet(
                             }
                         }
 
+                        if (!photoError.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = photoError!!,
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+
                         Spacer(modifier = Modifier.height(10.dp))
 
                         Row(
@@ -631,6 +725,7 @@ fun HuecaDetailSheet(
 
                         Button(
                             onClick = {
+                                onClearError()
                                 val commentSnapshot = reviewComment.trim()
                                 val ratingSnapshot = reviewRating
                                 val sendToGoogle = shareToGoogle
@@ -648,7 +743,7 @@ fun HuecaDetailSheet(
                                     }
                                 }
                             },
-                            enabled = reviewComment.trim().isNotEmpty() && !isSubmitting && !isProcessingPhoto,
+                            enabled = isOnline && reviewComment.trim().isNotEmpty() && !isSubmitting && !isProcessingPhoto,
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -773,7 +868,7 @@ private fun ReviewCard(
                     Text("Subir a Google", style = MaterialTheme.typography.labelMedium)
                 }
                 if (canDelete) {
-                    IconButton(onClick = onDelete, modifier = Modifier.size(40.dp)) {
+                    IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
                         Icon(
                             imageVector = Icons.Filled.DeleteOutline,
                             contentDescription = "Borrar reseña",

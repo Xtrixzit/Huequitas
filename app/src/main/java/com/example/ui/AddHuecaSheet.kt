@@ -22,9 +22,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddAPhoto
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -41,6 +43,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -60,6 +63,7 @@ import com.example.data.PriceRange
 import com.example.util.GeoPoint
 import com.example.util.GeoUtils
 import com.example.util.ImageUtils
+import com.example.util.NavigationIntents
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -67,6 +71,9 @@ import kotlinx.coroutines.launch
 fun AddHuecaSheet(
     userLocation: GeoPoint?,
     isSubmitting: Boolean,
+    errorMessage: String? = null,
+    isOnline: Boolean = true,
+    onClearError: () -> Unit = {},
     onRequestGpsLocation: () -> Unit,
     onCreateHueca: (
         name: String,
@@ -93,6 +100,7 @@ fun AddHuecaSheet(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scrollState = rememberScrollState()
 
     var name by remember { mutableStateOf("") }
     var neighborhood by remember { mutableStateOf("") }
@@ -112,26 +120,52 @@ fun AddHuecaSheet(
     var pickedLocation by remember {
         mutableStateOf(userLocation ?: GeoUtils.DEFAULT_URBAN_CENTER)
     }
+    var hasManuallyPickedLocation by remember { mutableStateOf(false) }
+    var pendingGpsSync by remember { mutableStateOf(userLocation == null) }
+    var isInteractingWithMap by remember { mutableStateOf(false) }
     var photoBase64 by remember { mutableStateOf<String?>(null) }
     var isProcessingPhoto by remember { mutableStateOf(false) }
+    var photoError by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(userLocation) {
+        if (userLocation != null && (!hasManuallyPickedLocation || pendingGpsSync)) {
+            pickedLocation = userLocation
+            pendingGpsSync = false
+        }
+    }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
         onResult = { uri ->
             if (uri != null) {
                 isProcessingPhoto = true
+                photoError = null
                 scope.launch {
-                    photoBase64 = ImageUtils.compressUriToBase64(context, uri)
+                    val compressed = ImageUtils.compressUriToBase64(context, uri)
+                    if (compressed == null) {
+                        photoError = "No se pudo procesar la imagen seleccionada. Prueba con otra foto."
+                    } else {
+                        photoBase64 = compressed
+                    }
                     isProcessingPhoto = false
                 }
             }
         }
     )
 
-    val canSubmit = name.trim().length >= 2 &&
-        neighborhood.trim().isNotEmpty() &&
-        address.trim().length >= 2 &&
-        (!promoActive || promoTitle.trim().isNotEmpty()) &&
+    val isInvalidMapsLink = googleMapsLink.isNotBlank() &&
+        !NavigationIntents.isValidGoogleMapsLinkOrPlaceId(googleMapsLink)
+
+    val missingFields = buildList {
+        if (name.trim().length < 2) add("Nombre (mín. 2 letras)")
+        if (neighborhood.trim().isEmpty()) add("Barrio / Sector")
+        if (address.trim().length < 2) add("Dirección")
+        if (promoActive && promoTitle.trim().isEmpty()) add("Descripción de la promo")
+        if (isInvalidMapsLink) add("Enlace de Google Maps válido")
+    }
+
+    val canSubmit = missingFields.isEmpty() &&
+        isOnline &&
         !isSubmitting &&
         !isProcessingPhoto
 
@@ -143,7 +177,7 @@ fun AddHuecaSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scrollState, enabled = !isInteractingWithMap)
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 32.dp)
         ) {
@@ -164,14 +198,32 @@ fun AddHuecaSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "Toca el mapa para ubicar el pin",
-                    style = MaterialTheme.typography.labelLarge
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Toca o mueve el mapa para ubicar el pin",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    Text(
+                        text = when {
+                            pendingGpsSync && userLocation == null -> "Obteniendo GPS o toca manualmente"
+                            hasManuallyPickedLocation -> "Ubicación personalizada en el mapa"
+                            else -> "Centrado en tu ubicación GPS"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
                 OutlinedButton(
                     onClick = {
+                        hasManuallyPickedLocation = false
+                        pendingGpsSync = true
+                        onClearError()
                         onRequestGpsLocation()
-                        userLocation?.let { pickedLocation = it }
+                        userLocation?.let {
+                            pickedLocation = it
+                            pendingGpsSync = false
+                        }
                     },
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.testTag("use_gps_pin_button")
@@ -197,11 +249,23 @@ fun AddHuecaSheet(
                     initialCenter = pickedLocation,
                     pickerMode = true,
                     pickedLocation = pickedLocation,
-                    onLocationPicked = { pickedLocation = it },
-                    onRequestCenterLocation = onRequestGpsLocation
+                    onLocationPicked = {
+                        hasManuallyPickedLocation = true
+                        pendingGpsSync = false
+                        pickedLocation = it
+                        onClearError()
+                    },
+                    onRequestCenterLocation = {
+                        hasManuallyPickedLocation = false
+                        pendingGpsSync = true
+                        onRequestGpsLocation()
+                    },
+                    onMapTouchChanged = { touching ->
+                        isInteractingWithMap = touching
+                    }
                 )
                 Surface(
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
                     shape = RoundedCornerShape(8.dp),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                     modifier = Modifier
@@ -211,7 +275,9 @@ fun AddHuecaSheet(
                     Text(
                         text = String.format(java.util.Locale.US, "%.4f, %.4f", pickedLocation.latitude, pickedLocation.longitude),
                         style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        modifier = Modifier
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .testTag("picked_coordinates_label")
                     )
                 }
             }
@@ -394,9 +460,10 @@ fun AddHuecaSheet(
                         OutlinedTextField(
                             value = promoCode,
                             onValueChange = { raw ->
-                                if (raw.length <= 40) {
-                                    promoCode = raw.uppercase(java.util.Locale.US).replace(" ", "")
-                                }
+                                val filtered = raw.uppercase(java.util.Locale.US)
+                                    .filter { it.isLetterOrDigit() || it == '_' || it == '-' }
+                                    .take(40)
+                                promoCode = filtered
                             },
                             label = { Text("Código promocional (opcional)") },
                             placeholder = { Text("Ej. HUECA20") },
@@ -430,10 +497,16 @@ fun AddHuecaSheet(
                 value = googleMapsLink,
                 onValueChange = { if (it.length <= 300) googleMapsLink = it },
                 label = { Text("Enlace Google Maps o Place ID (opcional)") },
-                placeholder = { Text("Para abrir reseñas directo en Google") },
+                placeholder = { Text("https://maps.app.goo.gl/... o ChIJ...") },
+                isError = isInvalidMapsLink,
+                supportingText = if (isInvalidMapsLink) {
+                    { Text("Usa un enlace HTTPS de Google Maps o un Place ID (ChIJ...).") }
+                } else {
+                    null
+                },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth().testTag("input_google_maps_link")
             )
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -500,11 +573,92 @@ fun AddHuecaSheet(
                     }
                 }
             }
+            if (!photoError.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = photoError!!,
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.testTag("add_hueca_photo_error")
+                )
+            }
 
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(16.dp))
+
+            if (!isOnline) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp)
+                        .testTag("add_hueca_offline_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.WifiOff,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Sin conexión a internet. Conéctate a Wi-Fi o datos móviles para guardar la huequita.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                    }
+                }
+            }
+
+            if (!errorMessage.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp)
+                        .testTag("add_hueca_error_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.ErrorOutline,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = errorMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                    }
+                }
+            }
+
+            if (missingFields.isNotEmpty() && !isSubmitting) {
+                Text(
+                    text = "Completa para publicar: ${missingFields.joinToString(", ")}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .padding(bottom = 8.dp)
+                        .testTag("add_hueca_missing_fields_hint")
+                )
+            }
 
             Button(
                 onClick = {
+                    onClearError()
                     onCreateHueca(
                         name,
                         selectedCuisine,

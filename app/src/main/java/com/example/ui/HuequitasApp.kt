@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -346,6 +347,12 @@ fun HuequitasMainScreen(
     val vmFeedbackMessage by (viewModel?.feedbackMessage
         ?: remember { kotlinx.coroutines.flow.MutableStateFlow<String?>(null) })
         .collectAsStateWithLifecycle()
+    val addHuecaError by (viewModel?.addHuecaError
+        ?: remember { kotlinx.coroutines.flow.MutableStateFlow<String?>(null) })
+        .collectAsStateWithLifecycle()
+    val detailError by (viewModel?.detailError
+        ?: remember { kotlinx.coroutines.flow.MutableStateFlow<String?>(null) })
+        .collectAsStateWithLifecycle()
 
     val filters = if (viewModel != null) vmFilters else guestFilters
     val userLocation = if (viewModel != null) vmUserLocation else guestUserLocation
@@ -500,6 +507,17 @@ fun HuequitasMainScreen(
         }
     }
 
+    LaunchedEffect(showAddHuecaSheet) {
+        if (showAddHuecaSheet && viewModel != null) {
+            viewModel.clearAddHuecaError()
+            if (userLocation == null && hasLocationPermission) {
+                fetchDeviceLocation(context) { lat, lng ->
+                    viewModel.updateUserLocation(lat, lng)
+                }
+            }
+        }
+    }
+
     LaunchedEffect(feedbackMessage) {
         val msg = feedbackMessage
         if (!msg.isNullOrBlank()) {
@@ -519,6 +537,17 @@ fun HuequitasMainScreen(
         nearbyPromos.firstOrNull { it.hueca.id != dismissedPromoBannerId }
     } else {
         null
+    }
+
+    BackHandler(
+        enabled = !showAddHuecaSheet && !showFiltersSheet && detailItem == null &&
+            (selectedPreviewItem != null || currentTab != HuequitasTab.MAPA)
+    ) {
+        if (selectedPreviewItem != null) {
+            viewModel?.selectHueca(null)
+        } else if (currentTab != HuequitasTab.MAPA) {
+            currentTab = HuequitasTab.MAPA
+        }
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -680,6 +709,7 @@ fun HuequitasMainScreen(
                                 onDismissPromoBanner = { promoId -> dismissedPromoBannerId = promoId },
                                 onOpenPromosRadar = { currentTab = HuequitasTab.PROMOS },
                                 onOpenDetails = { item ->
+                                    viewModel?.clearDetailError()
                                     viewModel?.selectHueca(item.hueca.id)
                                     detailHuecaId = item.hueca.id
                                 },
@@ -724,6 +754,7 @@ fun HuequitasMainScreen(
                                 },
                                 onDismissPromoBanner = { promoId -> dismissedPromoBannerId = promoId },
                                 onOpenDetails = { item ->
+                                    viewModel?.clearDetailError()
                                     viewModel?.selectHueca(item.hueca.id)
                                     detailHuecaId = item.hueca.id
                                 },
@@ -766,6 +797,7 @@ fun HuequitasMainScreen(
                                     DetectedPromoStore.clearAll(context)
                                 },
                                 onOpenHuecaDetails = { item ->
+                                    viewModel?.clearDetailError()
                                     viewModel?.selectHueca(item.hueca.id)
                                     detailHuecaId = item.hueca.id
                                 }
@@ -824,6 +856,7 @@ fun HuequitasMainScreen(
                                     }
                                 },
                                 onOpenDetails = { item ->
+                                    viewModel?.clearDetailError()
                                     viewModel?.selectHueca(item.hueca.id)
                                     detailHuecaId = item.hueca.id
                                 },
@@ -895,6 +928,9 @@ fun HuequitasMainScreen(
         AddHuecaSheet(
             userLocation = userLocation,
             isSubmitting = isSubmitting,
+            errorMessage = addHuecaError,
+            isOnline = isOnline,
+            onClearError = { viewModel.clearAddHuecaError() },
             onRequestGpsLocation = {
                 if (hasLocationPermission) {
                     fetchDeviceLocation(context) { lat, lng ->
@@ -931,11 +967,15 @@ fun HuequitasMainScreen(
                     photoBase64 = photo,
                     onSuccess = { newId ->
                         showAddHuecaSheet = false
+                        currentTab = HuequitasTab.MAPA
                         viewModel.selectHueca(newId)
                     }
                 )
             },
-            onDismiss = { showAddHuecaSheet = false }
+            onDismiss = {
+                viewModel.clearAddHuecaError()
+                showAddHuecaSheet = false
+            }
         )
     }
 
@@ -945,6 +985,9 @@ fun HuequitasMainScreen(
             currentUserId = viewModel.currentUserId,
             reviewsState = reviewsState,
             isSubmitting = isSubmitting,
+            errorMessage = detailError,
+            isOnline = isOnline,
+            onClearError = { viewModel.clearDetailError() },
             onToggleFavorite = {
                 viewModel.toggleFavorite(detailItem.hueca.id, detailItem.isFavorite)
             },
@@ -971,7 +1014,10 @@ fun HuequitasMainScreen(
             onDeleteReview = { reviewId ->
                 viewModel.deleteReview(detailItem.hueca.id, reviewId)
             },
-            onDismiss = { detailHuecaId = null }
+            onDismiss = {
+                viewModel.clearDetailError()
+                detailHuecaId = null
+            }
         )
     }
 }
@@ -1067,7 +1113,7 @@ private fun NearbyPromoAlertBanner(
                     )
                 }
             }
-            IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
+            IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
                 Icon(
                     imageVector = Icons.Filled.Close,
                     contentDescription = "Cerrar aviso",
@@ -1113,7 +1159,8 @@ private fun MapExplorerTab(
             selectedHuecaId = selectedPreviewItem?.hueca?.id,
             userLocation = userLocation,
             onSelectHueca = onSelectHueca,
-            onRequestCenterLocation = onRequestCenterGps
+            onRequestCenterLocation = onRequestCenterGps,
+            onMapBackgroundTap = onDismissPreview
         )
 
         Column(
@@ -1143,9 +1190,10 @@ private fun MapExplorerTab(
                 ) {
                     Text(
                         text = when {
+                            !isOnline -> "Sin conexión a internet"
                             !isSignedIn -> "Mapa activo • Modo explorador"
                             huecasState is UiState.Loading -> "Cargando huequitas..."
-                            huecasState is UiState.Error -> (huecasState as UiState.Error).message
+                            huecasState is UiState.Error -> "Sin acceso al catálogo en este momento"
                             else -> "${huecas.size} huequitas en el mapa"
                         },
                         style = MaterialTheme.typography.labelMedium,
@@ -1411,9 +1459,10 @@ private fun NearbyHuecasTab(
             is UiState.Error -> {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
-                        text = huecasState.message,
+                        text = "No pudimos cargar las huequitas cercanas. Verifica tu conexión e intenta nuevamente.",
                         color = MaterialTheme.colorScheme.error,
-                        textAlign = TextAlign.Center
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 16.dp)
                     )
                 }
             }

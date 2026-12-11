@@ -11,12 +11,16 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeout
+import com.example.util.NavigationIntents
+import com.example.util.PromoNotificationHelper
 import java.util.Locale
 
 class HuequitasRepository(
@@ -49,7 +53,7 @@ class HuequitasRepository(
                     snapshot.toObjects(
                         Hueca::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedByDescending { it.createdAt?.seconds ?: 0L }
+                    ).sortedByDescending { it.createdAt?.seconds ?: (System.currentTimeMillis() / 1000L) }
                 }
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
@@ -101,7 +105,7 @@ class HuequitasRepository(
                     snapshot.toObjects(
                         HuecaReview::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedByDescending { it.createdAt?.seconds ?: 0L }
+                    ).sortedByDescending { it.createdAt?.seconds ?: (System.currentTimeMillis() / 1000L) }
                 }
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
@@ -180,7 +184,12 @@ class HuequitasRepository(
             require(cleanName.length in 2..80) { "El nombre debe tener entre 2 y 80 caracteres." }
             require(cleanNeighborhood.length in 1..80) { "Ingresa el barrio o sector (máx. 80 caracteres)." }
             require(cleanAddress.length in 2..160) { "Ingresa la dirección o referencia (2 a 160 caracteres)." }
-            require(latitude in -90.0..90.0 && longitude in -180.0..180.0) { "Coordenadas inválidas." }
+            require(latitude.isFinite() && longitude.isFinite() && latitude in -90.0..90.0 && longitude in -180.0..180.0) { "Coordenadas inválidas." }
+            if (cleanGoogleLink != null) {
+                require(NavigationIntents.isValidGoogleMapsLinkOrPlaceId(cleanGoogleLink)) {
+                    "Usa un enlace HTTPS válido de Google Maps o un Place ID (ChIJ...)."
+                }
+            }
             if (photoBase64 != null) {
                 require(photoBase64.length <= 350_000) { "La foto seleccionada es demasiado pesada." }
             }
@@ -243,12 +252,18 @@ class HuequitasRepository(
                 put("updatedAt", FieldValue.serverTimestamp())
             }
 
-            db.runBatch { batch ->
-                batch.set(huecaRef, huecaPayload)
-                batch.set(reviewRef, reviewPayload)
-            }.await()
+            withTimeout(WRITE_TIMEOUT_MS) {
+                db.runBatch { batch ->
+                    batch.set(huecaRef, huecaPayload)
+                    batch.set(reviewRef, reviewPayload)
+                }.await()
+            }
 
             Result.success(huecaRef.id)
+        } catch (_: TimeoutCancellationException) {
+            Result.failure(
+                IllegalStateException("Sin conexión o tiempo de espera agotado al guardar en la nube. Verifica tu internet e intenta de nuevo.")
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -271,16 +286,22 @@ class HuequitasRepository(
             val cleanTitle = if (promoActive) promoTitle.trim().take(100) else ""
             val cleanDiscount = if (promoActive) promoDiscountPercent.coerceIn(0, 90).toLong() else 0L
             val cleanCode = if (promoActive) normalizePromoCode(promoCode) else ""
-            db.collection("huecas").document(huecaId).update(
-                mapOf(
-                    "promoActive" to promoActive,
-                    "promoTitle" to cleanTitle,
-                    "promoDiscountPercent" to cleanDiscount,
-                    "promoCode" to cleanCode,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            withTimeout(WRITE_TIMEOUT_MS) {
+                db.collection("huecas").document(huecaId).update(
+                    mapOf(
+                        "promoActive" to promoActive,
+                        "promoTitle" to cleanTitle,
+                        "promoDiscountPercent" to cleanDiscount,
+                        "promoCode" to cleanCode,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
             Result.success(Unit)
+        } catch (_: TimeoutCancellationException) {
+            Result.failure(
+                IllegalStateException("Sin conexión o tiempo de espera agotado al actualizar la promoción.")
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -290,7 +311,11 @@ class HuequitasRepository(
     }
 
     private fun normalizePromoCode(raw: String?): String =
-        raw?.trim()?.replace(" ", "")?.uppercase(Locale.US)?.take(40).orEmpty()
+        raw?.trim()
+            ?.filter { it.isLetterOrDigit() || it == '_' || it == '-' }
+            ?.uppercase(Locale.US)
+            ?.take(40)
+            .orEmpty()
 
     suspend fun addReview(
         huecaId: String,
@@ -327,19 +352,25 @@ class HuequitasRepository(
                 put("updatedAt", FieldValue.serverTimestamp())
             }
 
-            db.runBatch { batch ->
-                batch.set(reviewRef, reviewPayload)
-                batch.update(
-                    huecaRef,
-                    mapOf(
-                        "ratingSum" to FieldValue.increment(clampedRating.toDouble()),
-                        "reviewCount" to FieldValue.increment(1L),
-                        "updatedAt" to FieldValue.serverTimestamp()
+            withTimeout(WRITE_TIMEOUT_MS) {
+                db.runBatch { batch ->
+                    batch.set(reviewRef, reviewPayload)
+                    batch.update(
+                        huecaRef,
+                        mapOf(
+                            "ratingSum" to FieldValue.increment(clampedRating.toDouble()),
+                            "reviewCount" to FieldValue.increment(1L),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
                     )
-                )
-            }.await()
+                }.await()
+            }
 
             Result.success(Unit)
+        } catch (_: TimeoutCancellationException) {
+            Result.failure(
+                IllegalStateException("Sin conexión o tiempo de espera agotado al publicar la reseña.")
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -353,8 +384,14 @@ class HuequitasRepository(
         return try {
             requireUserId()
             require(huecaId.isNotBlank()) { "Hueca inválida." }
-            db.collection("huecas").document(huecaId).delete().await()
+            withTimeout(WRITE_TIMEOUT_MS) {
+                db.collection("huecas").document(huecaId).delete().await()
+            }
             Result.success(Unit)
+        } catch (_: TimeoutCancellationException) {
+            Result.failure(
+                IllegalStateException("Sin conexión o tiempo de espera agotado al eliminar la hueca.")
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -368,10 +405,16 @@ class HuequitasRepository(
         return try {
             requireUserId()
             require(huecaId.isNotBlank() && reviewId.isNotBlank()) { "ID inválido." }
-            db.collection("huecas").document(huecaId)
-                .collection("reviews").document(reviewId)
-                .delete().await()
+            withTimeout(WRITE_TIMEOUT_MS) {
+                db.collection("huecas").document(huecaId)
+                    .collection("reviews").document(reviewId)
+                    .delete().await()
+            }
             Result.success(Unit)
+        } catch (_: TimeoutCancellationException) {
+            Result.failure(
+                IllegalStateException("Sin conexión o tiempo de espera agotado al borrar la reseña.")
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -388,18 +431,24 @@ class HuequitasRepository(
             val favRef = db.collection("users").document(uid)
                 .collection("favorites").document(huecaId)
             docPath = favRef.path
-            if (isCurrentlyFavorite) {
-                favRef.delete().await()
-            } else {
-                favRef.set(
-                    mapOf(
-                        "userId" to uid,
-                        "huecaId" to huecaId,
-                        "createdAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+            withTimeout(WRITE_TIMEOUT_MS) {
+                if (isCurrentlyFavorite) {
+                    favRef.delete().await()
+                } else {
+                    favRef.set(
+                        mapOf(
+                            "userId" to uid,
+                            "huecaId" to huecaId,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
             }
             Result.success(Unit)
+        } catch (_: TimeoutCancellationException) {
+            Result.failure(
+                IllegalStateException("Sin conexión o tiempo de espera agotado al actualizar favoritos.")
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -425,6 +474,7 @@ class HuequitasRepository(
                 }.await()
             }
             com.example.promo.DetectedPromoStore.clearAll(context)
+            PromoNotificationHelper.clearSavedData(context)
             user.delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -438,5 +488,9 @@ class HuequitasRepository(
         } catch (e: Exception) {
             Result.failure(e)
         }
+    }
+
+    private companion object {
+        const val WRITE_TIMEOUT_MS = 15_000L
     }
 }

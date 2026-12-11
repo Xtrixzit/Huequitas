@@ -77,6 +77,12 @@ class HuequitasViewModel(
     private val _feedbackMessage = MutableStateFlow<String?>(null)
     val feedbackMessage: StateFlow<String?> = _feedbackMessage.asStateFlow()
 
+    private val _addHuecaError = MutableStateFlow<String?>(null)
+    val addHuecaError: StateFlow<String?> = _addHuecaError.asStateFlow()
+
+    private val _detailError = MutableStateFlow<String?>(null)
+    val detailError: StateFlow<String?> = _detailError.asStateFlow()
+
     private val rawHuecasState: StateFlow<UiState<List<Hueca>>> = repository.observePublicHuecas()
         .map<List<Hueca>, UiState<List<Hueca>>> { UiState.Success(it) }
         .catch { error ->
@@ -282,6 +288,14 @@ class HuequitasViewModel(
         _feedbackMessage.value = null
     }
 
+    fun clearAddHuecaError() {
+        _addHuecaError.value = null
+    }
+
+    fun clearDetailError() {
+        _detailError.value = null
+    }
+
     fun createHueca(
         name: String,
         cuisine: CuisineType,
@@ -306,6 +320,7 @@ class HuequitasViewModel(
         if (_isSubmitting.value) return
         viewModelScope.launch {
             _isSubmitting.value = true
+            _addHuecaError.value = null
             val result = repository.createHueca(
                 name = name,
                 cuisine = cuisine,
@@ -329,11 +344,16 @@ class HuequitasViewModel(
             _isSubmitting.value = false
             result.fold(
                 onSuccess = { newId ->
+                    _addHuecaError.value = null
+                    _filters.value = FilterState()
+                    _selectedHuecaId.value = newId
                     _feedbackMessage.value = "¡Huequita publicada en el mapa!"
                     onSuccess(newId)
                 },
                 onFailure = { error ->
-                    _feedbackMessage.value = error.localizedMessage ?: "No se pudo guardar la huequita."
+                    _addHuecaError.value = error.localizedMessage
+                        ?.takeIf { it.isNotBlank() }
+                        ?: "No se pudo guardar la huequita. Verifica tu conexión e intenta nuevamente."
                 }
             )
         }
@@ -350,6 +370,7 @@ class HuequitasViewModel(
         if (_isSubmitting.value) return
         viewModelScope.launch {
             _isSubmitting.value = true
+            _detailError.value = null
             val result = repository.updateHuecaPromo(
                 huecaId = huecaId,
                 promoActive = promoActive,
@@ -360,6 +381,7 @@ class HuequitasViewModel(
             _isSubmitting.value = false
             result.fold(
                 onSuccess = {
+                    _detailError.value = null
                     _feedbackMessage.value = if (promoActive) {
                         "¡Promo de combo activada!"
                     } else {
@@ -368,7 +390,7 @@ class HuequitasViewModel(
                     onSuccess()
                 },
                 onFailure = { error ->
-                    _feedbackMessage.value = error.localizedMessage ?: "No se pudo actualizar la promoción."
+                    _detailError.value = error.localizedMessage ?: "No se pudo actualizar la promoción."
                 }
             )
         }
@@ -384,15 +406,17 @@ class HuequitasViewModel(
         if (_isSubmitting.value) return
         viewModelScope.launch {
             _isSubmitting.value = true
+            _detailError.value = null
             val result = repository.addReview(huecaId, rating, comment, photoBase64)
             _isSubmitting.value = false
             result.fold(
                 onSuccess = {
+                    _detailError.value = null
                     _feedbackMessage.value = "¡Reseña compartida!"
                     onSuccess()
                 },
                 onFailure = { error ->
-                    _feedbackMessage.value = error.localizedMessage ?: "No se pudo publicar tu reseña."
+                    _detailError.value = error.localizedMessage ?: "No se pudo publicar tu reseña."
                 }
             )
         }
@@ -402,21 +426,28 @@ class HuequitasViewModel(
         viewModelScope.launch {
             val result = repository.toggleFavorite(huecaId, isCurrentlyFavorite)
             result.onFailure { error ->
-                _feedbackMessage.value = error.localizedMessage ?: "Error al actualizar favoritos."
+                val msg = error.localizedMessage ?: "Error al actualizar favoritos."
+                _feedbackMessage.value = msg
+                _detailError.value = msg
             }
         }
     }
 
     fun deleteHueca(huecaId: String, onDeleted: () -> Unit) {
+        if (_isSubmitting.value) return
         viewModelScope.launch {
+            _isSubmitting.value = true
+            _detailError.value = null
             val result = repository.deleteHueca(huecaId)
+            _isSubmitting.value = false
             result.fold(
                 onSuccess = {
+                    _detailError.value = null
                     _feedbackMessage.value = "Huequita eliminada."
                     onDeleted()
                 },
                 onFailure = { error ->
-                    _feedbackMessage.value = error.localizedMessage ?: "No se pudo eliminar."
+                    _detailError.value = error.localizedMessage ?: "No se pudo eliminar la huequita."
                 }
             )
         }
@@ -424,11 +455,12 @@ class HuequitasViewModel(
 
     fun deleteReview(huecaId: String, reviewId: String) {
         viewModelScope.launch {
+            _detailError.value = null
             val result = repository.deleteReview(huecaId, reviewId)
             result.fold(
                 onSuccess = { _feedbackMessage.value = "Reseña eliminada." },
                 onFailure = { error ->
-                    _feedbackMessage.value = error.localizedMessage ?: "No se pudo eliminar la reseña."
+                    _detailError.value = error.localizedMessage ?: "No se pudo eliminar la reseña."
                 }
             )
         }

@@ -67,7 +67,8 @@ import com.example.auth.AuthHelper
 @Composable
 fun AuthScreen(
     onAuthSuccess: () -> Unit,
-    onExploreMapClick: (() -> Unit)? = null
+    onExploreMapClick: (() -> Unit)? = null,
+    autoSignInOnLaunch: Boolean = false
 ) {
     if (onExploreMapClick != null) {
         BackHandler(onBack = onExploreMapClick)
@@ -79,14 +80,16 @@ fun AuthScreen(
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(Unit) {
-        AuthHelper.attemptAutoSignIn(
-            context = context,
-            credentialManager = credentialManager,
-            onAuthSuccess = onAuthSuccess,
-            onUnauthenticated = {},
-            scope = scope
-        )
+    LaunchedEffect(autoSignInOnLaunch) {
+        if (autoSignInOnLaunch) {
+            AuthHelper.attemptAutoSignIn(
+                context = context,
+                credentialManager = credentialManager,
+                onAuthSuccess = onAuthSuccess,
+                onUnauthenticated = {},
+                scope = scope
+            )
+        }
     }
 
     Box(

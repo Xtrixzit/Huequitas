@@ -29,6 +29,12 @@ object GitHubUpdateManager {
     private const val PREFS_NAME = "huequitas_update_prefs"
     private const val KEY_GITHUB_REPO = "github_repo_slug"
     private const val KEY_LAST_NOTIFIED_VERSION = "last_notified_update_key"
+    private val ALLOWED_GITHUB_HOSTS = setOf(
+        "github.com",
+        "objects.githubusercontent.com",
+        "github-releases.githubusercontent.com",
+        "release-assets.githubusercontent.com"
+    )
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(6, TimeUnit.SECONDS)
@@ -137,11 +143,21 @@ object GitHubUpdateManager {
         prefs.edit().putString(KEY_LAST_NOTIFIED_VERSION, signature).apply()
     }
 
+    fun isAllowedUpdateUrl(rawUrl: String): Boolean {
+        val parsed = runCatching { Uri.parse(rawUrl.trim()) }.getOrNull() ?: return false
+        val scheme = parsed.scheme?.lowercase() ?: return false
+        val host = parsed.host?.lowercase() ?: return false
+        return scheme == "https" && host in ALLOWED_GITHUB_HOSTS
+    }
+
     fun launchUpdateDownload(context: Context, update: AppUpdateInfo) {
-        val targetUrl = update.apkUrl.ifBlank {
-            val repo = getConfiguredRepo(context)
+        val repo = getConfiguredRepo(context)
+        val fallbackUrl = if (isValidRepoSlug(repo)) {
             "https://github.com/$repo/releases/latest"
+        } else {
+            "https://github.com"
         }
+        val targetUrl = update.apkUrl.takeIf { isAllowedUpdateUrl(it) } ?: fallbackUrl
         try {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -181,7 +197,7 @@ object GitHubUpdateManager {
             val commitSha = obj.optString("commitSha", "").trim()
             val mandatory = obj.optBoolean("mandatory", true)
             val rawUrl = obj.optString("apkUrl", "").trim()
-            val apkUrl = if (rawUrl.isNotBlank() && !rawUrl.contains("OWNER/REPO")) {
+            val apkUrl = if (rawUrl.isNotBlank() && !rawUrl.contains("OWNER/REPO") && isAllowedUpdateUrl(rawUrl)) {
                 rawUrl
             } else {
                 "https://github.com/$repo/releases/latest/download/Huequitas.apk"
@@ -223,10 +239,16 @@ object GitHubUpdateManager {
                         val asset = assets.optJSONObject(i) ?: continue
                         val name = asset.optString("name", "")
                         if (name.endsWith(".apk", ignoreCase = true)) {
-                            apkUrl = asset.optString("browser_download_url", apkUrl)
+                            val candidateUrl = asset.optString("browser_download_url", "")
+                            if (isAllowedUpdateUrl(candidateUrl)) {
+                                apkUrl = candidateUrl
+                            }
                             break
                         }
                     }
+                }
+                if (!isAllowedUpdateUrl(apkUrl)) {
+                    apkUrl = "https://github.com/$repo/releases/latest"
                 }
                 if (versionCode <= 0 && tagName.isBlank()) return null
                 AppUpdateInfo(

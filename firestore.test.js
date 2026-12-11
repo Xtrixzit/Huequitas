@@ -235,3 +235,69 @@ test("Favorites are strictly isolated per user", async () => {
     bobDb.collection("users").doc(ALICE_UID).collection("favorites").get()
   );
 });
+
+test("Atomic WriteBatch creating hueca and initial review together succeeds, while orphaned review fails", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const huecaRef = aliceDb.collection("huecas").doc("hueca_batch_1");
+  const reviewRef = huecaRef.collection("reviews").doc("rev_batch_1");
+
+  const batch = aliceDb.batch();
+  batch.set(
+    huecaRef,
+    validHuecaPayload(ALICE_UID, {
+      promoCode: "BATCH25",
+      googleMapsLink: "https://maps.google.com/?q=-0.205,-78.485",
+    })
+  );
+  batch.set(reviewRef, validReviewPayload(ALICE_UID, "hueca_batch_1", { rating: 5 }));
+
+  await assertSucceeds(batch.commit());
+
+  // Orphaned review for non-existent hueca still fails
+  await assertFails(
+    aliceDb
+      .collection("huecas")
+      .doc("missing_hueca")
+      .collection("reviews")
+      .doc("rev_orphan")
+      .set(validReviewPayload(ALICE_UID, "missing_hueca"))
+  );
+});
+
+test("Rejects unsafe googleMapsLink URLs and invalid promoCode characters while accepting valid links and Place IDs", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+
+  // Reject javascript: / http: / non-Google domains
+  await assertFails(
+    aliceDb.collection("huecas").doc("h_js").set(
+      validHuecaPayload(ALICE_UID, { googleMapsLink: "javascript:alert(1)" })
+    )
+  );
+  await assertFails(
+    aliceDb.collection("huecas").doc("h_http").set(
+      validHuecaPayload(ALICE_UID, { googleMapsLink: "http://maps.google.com/?q=1,1" })
+    )
+  );
+  await assertFails(
+    aliceDb.collection("huecas").doc("h_evil").set(
+      validHuecaPayload(ALICE_UID, { googleMapsLink: "https://phishing.example/maps" })
+    )
+  );
+  await assertFails(
+    aliceDb.collection("huecas").doc("h_bad_promo").set(
+      validHuecaPayload(ALICE_UID, { promoCode: "BAD CODE!" })
+    )
+  );
+
+  // Accept valid Google Maps HTTPS link & ChIJ Place ID
+  await assertSucceeds(
+    aliceDb.collection("huecas").doc("h_valid_link").set(
+      validHuecaPayload(ALICE_UID, { googleMapsLink: "https://maps.app.goo.gl/AbCdEf12345" })
+    )
+  );
+  await assertSucceeds(
+    aliceDb.collection("huecas").doc("h_valid_place").set(
+      validHuecaPayload(ALICE_UID, { googleMapsLink: "ChIJN1t_tDeuEmsRUsoyG83frY4" })
+    )
+  );
+});

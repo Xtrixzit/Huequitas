@@ -3,8 +3,8 @@ package com.example.ui
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -78,6 +78,7 @@ import androidx.compose.ui.unit.dp
 import com.example.util.GeoPoint
 import com.example.util.GeoUtils
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -86,6 +87,7 @@ import okhttp3.Request
 import java.io.File
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.ln
@@ -194,6 +196,8 @@ fun InteractiveHuecasMap(
     onSelectHueca: (HuecaWithDistance) -> Unit = {},
     onLocationPicked: (GeoPoint) -> Unit = {},
     onRequestCenterLocation: () -> Unit = {},
+    onMapTouchChanged: (Boolean) -> Unit = {},
+    onMapBackgroundTap: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -203,18 +207,42 @@ fun InteractiveHuecasMap(
 
     var centerLat by remember { mutableDoubleStateOf(initialCenter.latitude) }
     var centerLng by remember { mutableDoubleStateOf(initialCenter.longitude) }
-    val zoomAnim = remember { Animatable(if (pickerMode) 15.0f else 14.0f) }
-    val zoom = zoomAnim.value.toDouble().coerceIn(MIN_MAP_ZOOM, MAX_MAP_ZOOM)
+    var zoomState by remember { mutableDoubleStateOf(if (pickerMode) 15.0 else 14.0) }
+    var zoomAnimJob by remember { mutableStateOf<Job?>(null) }
+    var hasAutoCenteredOnGps by remember { mutableStateOf(userLocation != null) }
+    val zoom = zoomState.coerceIn(MIN_MAP_ZOOM, MAX_MAP_ZOOM)
 
     var mapStyle by remember { mutableStateOf(MapLayerStyle.STREETS) }
     var tileRetryNonce by remember { mutableIntStateOf(0) }
     var isLoadingTiles by remember { mutableStateOf(false) }
     var tileOffline by remember { mutableStateOf(false) }
 
-    LaunchedEffect(userLocation) {
-        if (userLocation != null && !pickerMode) {
+    LaunchedEffect(userLocation, pickerMode) {
+        if (userLocation != null && !pickerMode && !hasAutoCenteredOnGps) {
             centerLat = userLocation.latitude
             centerLng = userLocation.longitude
+            hasAutoCenteredOnGps = true
+        }
+    }
+
+    LaunchedEffect(pickedLocation, pickerMode) {
+        if (pickerMode && pickedLocation != null) {
+            if (abs(pickedLocation.latitude - centerLat) > 1e-6 ||
+                abs(pickedLocation.longitude - centerLng) > 1e-6
+            ) {
+                centerLat = pickedLocation.latitude
+                centerLng = pickedLocation.longitude
+            }
+        }
+    }
+
+    LaunchedEffect(selectedHuecaId, pickerMode) {
+        if (!pickerMode && !selectedHuecaId.isNullOrBlank()) {
+            val targetHueca = huecas.firstOrNull { it.hueca.id == selectedHuecaId }?.hueca
+            if (targetHueca != null) {
+                centerLat = targetHueca.latitude
+                centerLng = targetHueca.longitude
+            }
         }
     }
 
@@ -232,8 +260,15 @@ fun InteractiveHuecasMap(
 
     fun animateZoomTo(targetZoom: Double) {
         val clamped = targetZoom.coerceIn(MIN_MAP_ZOOM, MAX_MAP_ZOOM).toFloat()
-        scope.launch {
-            zoomAnim.animateTo(clamped, animationSpec = tween(durationMillis = 180))
+        zoomAnimJob?.cancel()
+        zoomAnimJob = scope.launch {
+            animate(
+                initialValue = zoomState.toFloat(),
+                targetValue = clamped,
+                animationSpec = tween(durationMillis = 180)
+            ) { value, _ ->
+                zoomState = value.toDouble()
+            }
         }
     }
 
@@ -243,9 +278,19 @@ fun InteractiveHuecasMap(
             .clipToBounds()
             .background(Color(0xFF1F2430))
             .testTag("interactive_huecas_map")
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val anyPressed = event.changes.any { it.pressed }
+                        onMapTouchChanged(anyPressed)
+                    }
+                }
+            }
             .pointerInput(pickerMode, tileRenderFactor) {
                 detectTransformGestures(panZoomLock = false) { centroid, pan, gestureZoom, _ ->
-                    val currentZoom = zoomAnim.value.toDouble()
+                    zoomAnimJob?.cancel()
+                    val currentZoom = zoomState
                     val zoomDelta = if (gestureZoom > 0f && gestureZoom != 1f) {
                         ln(gestureZoom.toDouble()) / ln(2.0)
                     } else {
@@ -267,7 +312,7 @@ fun InteractiveHuecasMap(
                     val newCy = worldCentroidY * k - (offsetFromCenterY + pan.y.toDouble()) / tileRenderFactor
 
                     val nextCenter = GeoUtils.worldPxToLatLng(newCx, newCy, newZoom)
-                    scope.launch { zoomAnim.snapTo(newZoom.toFloat()) }
+                    zoomState = newZoom
                     centerLat = nextCenter.latitude.coerceIn(-82.0, 82.0)
                     centerLng = nextCenter.longitude
                     if (pickerMode) {
@@ -278,7 +323,8 @@ fun InteractiveHuecasMap(
             .pointerInput(pickerMode, tileRenderFactor) {
                 detectTapGestures(
                     onDoubleTap = { tapOffset ->
-                        val currentZoom = zoomAnim.value.toDouble()
+                        zoomAnimJob?.cancel()
+                        val currentZoom = zoomState
                         val targetZoom = (floor(currentZoom) + 1.0).coerceIn(MIN_MAP_ZOOM, MAX_MAP_ZOOM)
                         val k = 2.0.pow(targetZoom - currentZoom)
                         val halfW = size.width / 2.0
@@ -298,7 +344,7 @@ fun InteractiveHuecasMap(
                     },
                     onTap = { tapOffset ->
                         if (pickerMode) {
-                            val currentZoom = zoomAnim.value.toDouble()
+                            val currentZoom = zoomState
                             val halfW = size.width / 2.0
                             val halfH = size.height / 2.0
                             val (cx, cy) = GeoUtils.latLngToWorldPx(centerLat, centerLng, currentZoom)
@@ -308,6 +354,8 @@ fun InteractiveHuecasMap(
                             centerLat = tappedGeo.latitude.coerceIn(-82.0, 82.0)
                             centerLng = tappedGeo.longitude
                             onLocationPicked(GeoPoint(centerLat, centerLng))
+                        } else {
+                            onMapBackgroundTap()
                         }
                     }
                 )
@@ -319,9 +367,9 @@ fun InteractiveHuecasMap(
                         if (event.type == PointerEventType.Scroll) {
                             val scrollY = event.changes.firstOrNull()?.scrollDelta?.y ?: 0f
                             if (scrollY != 0f) {
-                                val nextZoom = (zoomAnim.value.toDouble() - scrollY * 0.45)
+                                zoomAnimJob?.cancel()
+                                zoomState = (zoomState - scrollY * 0.45)
                                     .coerceIn(MIN_MAP_ZOOM, MAX_MAP_ZOOM)
-                                scope.launch { zoomAnim.snapTo(nextZoom.toFloat()) }
                             }
                         }
                     }
@@ -348,17 +396,16 @@ fun InteractiveHuecasMap(
 
         // Prefetch visible tiles concurrently with disk cache and progressive rendering
         LaunchedEffect(mapStyle, tileZoom, minTileX, maxTileX, minTileY, maxTileY, tileRetryNonce) {
-            val missing = buildList {
+            val allVisibleKeys = buildList {
                 for (tx in minTileX..maxTileX) {
                     val wrappedX = ((tx % numTilesAxis) + numTilesAxis) % numTilesAxis
                     for (ty in minTileY..maxTileY) {
                         val key = "${mapStyle.id}/$tileZoom/$wrappedX/$ty"
-                        if (!tileCache.containsKey(key)) {
-                            add(Triple(key, wrappedX, ty))
-                        }
+                        add(Triple(key, wrappedX, ty))
                     }
                 }
             }.distinctBy { it.first }
+            val missing = allVisibleKeys.filter { !tileCache.containsKey(it.first) }
             if (missing.isEmpty()) {
                 isLoadingTiles = false
                 tileOffline = false
@@ -382,7 +429,8 @@ fun InteractiveHuecasMap(
                 }
             }
             isLoadingTiles = false
-            tileOffline = loadedCount.get() == 0
+            val anyVisibleCached = allVisibleKeys.any { tileCache.containsKey(it.first) }
+            tileOffline = loadedCount.get() == 0 && !anyVisibleCached
         }
 
         // Vivid, always-visible urban vector street map fallback
@@ -754,6 +802,7 @@ fun InteractiveHuecasMap(
                         val target = userLocation ?: GeoUtils.DEFAULT_URBAN_CENTER
                         centerLat = target.latitude
                         centerLng = target.longitude
+                        hasAutoCenteredOnGps = true
                         animateZoomTo(15.0)
                         onRequestCenterLocation()
                         if (pickerMode) {

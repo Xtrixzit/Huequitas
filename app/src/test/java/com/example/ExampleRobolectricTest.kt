@@ -13,15 +13,19 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.CuisineType
 import com.example.data.Hueca
 import com.example.data.HuecaReview
+import com.example.data.OperationType
 import com.example.data.PriceRange
+import com.example.data.handleFirestoreError
 import com.example.promo.DetectedPromo
 import com.example.promo.DetectedPromoStore
 import com.example.promo.PromoSourceCategory
 import com.example.promo.RecognizedPromoApps
+import com.example.ui.AddHuecaSheet
 import com.example.ui.AuthScreen
 import com.example.ui.FilterState
 import com.example.ui.ForceUpdateDialog
@@ -35,7 +39,10 @@ import com.example.ui.UiState
 import com.example.ui.theme.HuequitasTheme
 import com.example.update.AppUpdateInfo
 import com.example.update.GitHubUpdateManager
+import com.example.util.GeoPoint
 import com.example.util.GeoUtils
+import androidx.compose.runtime.mutableStateOf
+import com.example.util.NavigationIntents
 import com.example.util.NetworkMonitor
 import com.example.util.PromoNotificationHelper
 import android.net.ConnectivityManager
@@ -547,6 +554,177 @@ class ExampleRobolectricTest {
 
         composeRule.onNodeWithTag("detail_promo_code_chip").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("Código promocional: CEVICHE25").assertIsDisplayed()
+    }
+
+    @Test
+    fun `add hueca sheet syncs async gps location shows inline errors and submits valid location`() {
+        val gpsState = mutableStateOf<GeoPoint?>(null)
+        var capturedName: String? = null
+        var capturedLat = 0.0
+        var capturedLng = 0.0
+
+        composeRule.setContent {
+            HuequitasTheme {
+                AddHuecaSheet(
+                    userLocation = gpsState.value,
+                    isSubmitting = false,
+                    errorMessage = "Error de prueba al guardar",
+                    isOnline = true,
+                    onRequestGpsLocation = {
+                        gpsState.value = GeoPoint(-0.1807, -78.4678)
+                    },
+                    onCreateHueca = { name, _, _, _, _, _, _, _, _, _, _, _, _, lat, lng, _, _, _ ->
+                        capturedName = name
+                        capturedLat = lat
+                        capturedLng = lng
+                    },
+                    onDismiss = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("add_hueca_error_banner").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("add_hueca_missing_fields_hint").performScrollTo().assertIsDisplayed()
+
+        composeRule.onNodeWithTag("use_gps_pin_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("picked_coordinates_label").performScrollTo()
+        composeRule.onNodeWithText("-0.1807, -78.4678").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("input_hueca_name").performScrollTo().performTextInput("Fritada Don Luis")
+        composeRule.onNodeWithTag("input_hueca_neighborhood").performScrollTo().performTextInput("La Floresta")
+        composeRule.onNodeWithTag("input_hueca_address").performScrollTo().performTextInput("Av. Coruña y Madrid")
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("publish_hueca_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        assertEquals("Fritada Don Luis", capturedName)
+        assertEquals(-0.1807, capturedLat, 0.0001)
+        assertEquals(-78.4678, capturedLng, 0.0001)
+    }
+
+    @Test
+    fun `navigation intents and update urls reject unsafe schemes and untrusted hosts`() {
+        assertTrue(NavigationIntents.isValidGoogleMapsLinkOrPlaceId(""))
+        assertTrue(NavigationIntents.isValidGoogleMapsLinkOrPlaceId("ChIJN1t_tDeuEmsRUsoyG83frY4"))
+        assertTrue(NavigationIntents.isValidGoogleMapsLinkOrPlaceId("https://maps.google.com/?q=-0.2,-78.4"))
+        assertTrue(NavigationIntents.isValidGoogleMapsLinkOrPlaceId("https://www.google.com/maps/place/Test"))
+        assertTrue(NavigationIntents.isValidGoogleMapsLinkOrPlaceId("https://maps.app.goo.gl/abc123"))
+
+        assertFalse(NavigationIntents.isValidGoogleMapsLinkOrPlaceId("javascript:alert(1)"))
+        assertFalse(NavigationIntents.isValidGoogleMapsLinkOrPlaceId("http://maps.google.com/?q=1,1"))
+        assertFalse(NavigationIntents.isValidGoogleMapsLinkOrPlaceId("https://www.google.com/search?q=phish"))
+        assertFalse(NavigationIntents.isValidGoogleMapsLinkOrPlaceId("https://evil.example/maps"))
+
+        assertTrue(GitHubUpdateManager.isAllowedUpdateUrl("https://github.com/frankaerazo/huequitas/releases/latest"))
+        assertTrue(GitHubUpdateManager.isAllowedUpdateUrl("https://objects.githubusercontent.com/github-production-release-asset/foo.apk"))
+        assertFalse(GitHubUpdateManager.isAllowedUpdateUrl("http://github.com/frankaerazo/huequitas/releases/latest"))
+        assertFalse(GitHubUpdateManager.isAllowedUpdateUrl("https://malicious.example.com/fake.apk"))
+
+        val sanitizedUpdate = GitHubUpdateManager.parseVersionJson(
+            """
+            {
+              "versionCode": 9,
+              "versionName": "1.9",
+              "commitSha": "deadbeef",
+              "mandatory": true,
+              "apkUrl": "https://malicious.example.com/fake.apk",
+              "releaseNotes": "Notas"
+            }
+            """.trimIndent(),
+            "frankaerazo/huequitas"
+        )
+        assertNotNull(sanitizedUpdate)
+        assertEquals(
+            "https://github.com/frankaerazo/huequitas/releases/latest/download/Huequitas.apk",
+            sanitizedUpdate?.apkUrl
+        )
+    }
+
+    @Test
+    fun `firestore error handler omits email and sensitive user identifiers`() {
+        val json = handleFirestoreError(
+            exception = IllegalStateException("Secret internal exception user@example.com uid=abc123"),
+            operationType = OperationType.CREATE,
+            path = "huecas/h1?token=secret"
+        )
+        assertFalse(json.contains("@"))
+        assertFalse(json.contains("user@example.com"))
+        assertFalse(json.contains("token=secret"))
+        val parsed = org.json.JSONObject(json)
+        assertEquals("create", parsed.getString("operationType"))
+        assertEquals("huecas/h1", parsed.getString("path"))
+    }
+
+    @Test
+    fun `hueca detail sheet renders inline error and offline banners`() {
+        val sampleHueca = HuecaWithDistance(
+            hueca = Hueca(
+                id = "h_err",
+                userId = "u_other",
+                authorName = "Chef Urbano",
+                name = "Empanadas de Morocho",
+                neighborhood = "Centro",
+                address = "Calle Ronda"
+            ),
+            distanceKm = 0.5,
+            isFavorite = false
+        )
+
+        composeRule.setContent {
+            HuequitasTheme {
+                HuecaDetailSheet(
+                    item = sampleHueca,
+                    currentUserId = "u_viewer",
+                    reviewsState = UiState.Success(emptyList<HuecaReview>()),
+                    isSubmitting = false,
+                    errorMessage = "No se pudo publicar tu reseña.",
+                    isOnline = false,
+                    onToggleFavorite = {},
+                    onSubmitReview = { _, _, _, _, _ -> },
+                    onUpdatePromo = { _, _, _, _, _ -> },
+                    onDeleteHueca = {},
+                    onDeleteReview = {},
+                    onDismiss = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("detail_offline_banner").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("detail_error_banner").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("No se pudo publicar tu reseña.").assertIsDisplayed()
+    }
+
+    @Test
+    fun `add hueca sheet flags invalid google maps url before submission`() {
+        var submitCount = 0
+        composeRule.setContent {
+            HuequitasTheme {
+                AddHuecaSheet(
+                    userLocation = GeoPoint(-0.18, -78.47),
+                    isSubmitting = false,
+                    isOnline = true,
+                    onRequestGpsLocation = {},
+                    onCreateHueca = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ ->
+                        submitCount++
+                    },
+                    onDismiss = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("input_hueca_name").performScrollTo().performTextInput("Mote Pillo")
+        composeRule.onNodeWithTag("input_hueca_neighborhood").performScrollTo().performTextInput("Centro")
+        composeRule.onNodeWithTag("input_hueca_address").performScrollTo().performTextInput("Calle 10")
+        composeRule.onNodeWithTag("input_google_maps_link").performScrollTo().performTextInput("https://evil.example/fake")
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Usa un enlace HTTPS de Google Maps o un Place ID (ChIJ...).")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeRule.onNodeWithTag("publish_hueca_button").performScrollTo().performClick()
+        assertEquals(0, submitCount)
     }
 
     @Test

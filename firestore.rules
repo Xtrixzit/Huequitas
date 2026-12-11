@@ -45,8 +45,8 @@ service cloud.firestore {
              data.promoActive is bool &&
              data.promoTitle is string && data.promoTitle.size() <= 100 &&
              data.promoDiscountPercent is int && data.promoDiscountPercent >= 0 && data.promoDiscountPercent <= 90 &&
-             (!('promoCode' in data) || (data.promoCode is string && data.promoCode.size() <= 40)) &&
-             (!('googleMapsLink' in data) || (data.googleMapsLink is string && data.googleMapsLink.size() <= 300)) &&
+             (!('promoCode' in data) || (data.promoCode is string && data.promoCode.size() <= 40 && data.promoCode.matches('^[A-Za-z0-9_\\-]{0,40}$'))) &&
+             (!('googleMapsLink' in data) || (data.googleMapsLink is string && data.googleMapsLink.size() <= 300 && data.googleMapsLink.matches('^$|^(https://(maps\\.google\\.com|www\\.google\\.com/maps|google\\.com/maps|maps\\.app\\.goo\\.gl|goo\\.gl/maps).*|ChIJ[A-Za-z0-9_\\-]{6,120})$'))) &&
              data.latitude is number && data.latitude >= -90.0 && data.latitude <= 90.0 &&
              data.longitude is number && data.longitude >= -180.0 && data.longitude <= 180.0 &&
              data.ratingSum is number && data.ratingSum >= 0 &&
@@ -139,7 +139,8 @@ service cloud.firestore {
                          isValidReview(incoming()) &&
                          incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
                          incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
-                         exists(/databases/$(database)/documents/huecas/$(huecaId));
+                         (exists(/databases/$(database)/documents/huecas/$(huecaId)) ||
+                          existsAfter(/databases/$(database)/documents/huecas/$(huecaId)));
 
         allow update: if isSignedIn() &&
                          isValidId(huecaId) &&

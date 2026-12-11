@@ -8,6 +8,7 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
@@ -25,6 +26,9 @@ import kotlinx.coroutines.withContext
 object AuthHelper {
     private const val TAG = "Auth"
 
+    @Volatile
+    private var isInteractiveSignInInProgress = false
+
     fun attemptAutoSignIn(
         context: Context,
         credentialManager: CredentialManager,
@@ -34,6 +38,9 @@ object AuthHelper {
     ) {
         if (Firebase.auth.currentUser != null) {
             onAuthSuccess()
+            return
+        }
+        if (isInteractiveSignInInProgress) {
             return
         }
         val clientId = try {
@@ -77,10 +84,11 @@ object AuthHelper {
         scope: CoroutineScope,
         onAuthCancelled: () -> Unit = {}
     ) {
+        if (isInteractiveSignInInProgress) return
         val clientId = try {
             context.getString(R.string.default_web_client_id)
         } catch (_: Exception) {
-            onAuthError("Falta configuración de Google Sign-In (default_web_client_id).")
+            onAuthError("Falta configurar el acceso con Google en el proyecto.")
             return
         }
         val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
@@ -88,6 +96,7 @@ object AuthHelper {
             .addCredentialOption(signInOption)
             .build()
 
+        isInteractiveSignInInProgress = true
         scope.launch {
             try {
                 val activityContext = context as? Activity ?: context
@@ -99,14 +108,19 @@ object AuthHelper {
                     ).await()
                     onAuthSuccess()
                 } else {
-                    onAuthError("Tipo de credencial inesperado.")
+                    onAuthError("No se recibió una credencial válida de Google.")
                 }
-            } catch (e: GetCredentialCancellationException) {
-                Log.w(TAG, "Google Sign-In cancelled or dismissed: ${e.message}", e)
+            } catch (_: GetCredentialCancellationException) {
+                Log.w(TAG, "Google Sign-In cancelled by user")
                 onAuthCancelled()
+            } catch (_: NoCredentialException) {
+                Log.w(TAG, "No Google credential available on device")
+                onAuthError("No se encontró una cuenta de Google lista en este dispositivo. Agrega una cuenta en Ajustes e intenta nuevamente.")
             } catch (e: Exception) {
-                Log.e(TAG, "Google Sign-In failed", e)
-                onAuthError(e.localizedMessage ?: "No se pudo iniciar sesión.")
+                Log.e(TAG, "Google Sign-In failed: ${e.javaClass.simpleName}")
+                onAuthError("No se pudo iniciar sesión con Google. Verifica tu conexión e intenta otra vez.")
+            } finally {
+                isInteractiveSignInInProgress = false
             }
         }
     }

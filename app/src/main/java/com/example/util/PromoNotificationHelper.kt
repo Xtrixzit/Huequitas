@@ -101,6 +101,14 @@ object PromoNotificationHelper {
         return GeoPoint(lat, lng)
     }
 
+    fun clearSavedData(context: Context) {
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .clear()
+            .apply()
+    }
+
     fun formatNearbyPromoMessage(item: HuecaWithDistance): String {
         val hueca = item.hueca
         val discountPrefix = if (hueca.promoDiscountPercent > 0L) {
