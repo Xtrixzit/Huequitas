@@ -33,9 +33,9 @@ import com.example.ui.HuecaDetailSheet
 import com.example.ui.HuecaWithDistance
 import com.example.ui.InteractiveHuecasMap
 import com.example.ui.MapLayerStyle
-import com.example.ui.MapTileLoader
 import com.example.ui.PromosRadarTab
 import com.example.ui.UberNearbyPeekStrip
+import com.example.ui.UberVectorMapConfig
 import com.example.ui.UiState
 import com.example.ui.formatUberEta
 import com.example.ui.theme.HuequitasTheme
@@ -190,12 +190,17 @@ class ExampleRobolectricTest {
 
     @Test
     fun `interactive map renders controls immediately without api key providers`() {
-        val streetUrls = MapTileLoader.buildTileUrls(MapLayerStyle.STREETS, 14, 4620, 8201)
-        val satUrls = MapTileLoader.buildTileUrls(MapLayerStyle.SATELLITE, 14, 4620, 8201)
-        assertTrue(streetUrls.any { it.contains("tile.openstreetmap.org") })
-        assertTrue(streetUrls.any { it.contains("server.arcgisonline.com") })
-        assertTrue(satUrls.any { it.contains("World_Imagery") })
-        assertTrue((streetUrls + satUrls).none { it.contains("cartocdn") || it.contains("key=", ignoreCase = true) })
+        val styleUrls = UberVectorMapConfig.styleUrls()
+        assertEquals(listOf(MapLayerStyle.LIGHT), MapLayerStyle.entries)
+        assertTrue(styleUrls.any { it.contains("tiles.openfreemap.org/styles/positron") })
+        assertTrue(styleUrls.none {
+            it.contains("styles/dark") || it.contains("World_Imagery") || it.contains("cartocdn") || it.contains("key=", ignoreCase = true)
+        })
+        assertTrue(UberVectorMapConfig.isClutterLayer("building"))
+        assertTrue(UberVectorMapConfig.isClutterLayer("building-3d"))
+        assertTrue(UberVectorMapConfig.isClutterLayer("housenumber"))
+        assertTrue(UberVectorMapConfig.isClutterLayer("poi_label"))
+        assertFalse(UberVectorMapConfig.isClutterLayer("road_primary"))
 
         composeRule.setContent {
             HuequitasTheme {
@@ -208,7 +213,7 @@ class ExampleRobolectricTest {
         }
 
         composeRule.onNodeWithTag("interactive_huecas_map").assertIsDisplayed()
-        composeRule.onNodeWithTag("map_style_toggle").assertIsDisplayed()
+        composeRule.onNodeWithTag("map_style_toggle").assertDoesNotExist()
         composeRule.onNodeWithTag("map_zoom_in").assertIsDisplayed()
         composeRule.onNodeWithTag("map_zoom_out").assertIsDisplayed()
         composeRule.onNodeWithTag("map_center_gps").assertIsDisplayed()
@@ -730,14 +735,13 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `uber map style cycles dark streets satellite and formats eta with peek strip`() {
-        assertEquals(MapLayerStyle.STREETS, MapLayerStyle.DARK.next())
-        assertEquals(MapLayerStyle.SATELLITE, MapLayerStyle.STREETS.next())
-        assertEquals(MapLayerStyle.DARK, MapLayerStyle.SATELLITE.next())
+    fun `uber map uses light gray positron style without black mode and formats eta with peek strip`() {
+        assertEquals(listOf(MapLayerStyle.LIGHT), MapLayerStyle.entries)
+        assertFalse(MapLayerStyle.entries.any { it.name.contains("DARK") || it.name.contains("SATELLITE") })
 
-        val darkUrls = MapTileLoader.buildTileUrls(MapLayerStyle.DARK, 14, 4620, 8201)
-        assertTrue(darkUrls.any { it.contains("tile.openstreetmap.org") })
-        assertTrue(darkUrls.none { it.contains("cartocdn") || it.contains("key=", ignoreCase = true) })
+        val urls = UberVectorMapConfig.styleUrls()
+        assertTrue(urls.all { it == "https://tiles.openfreemap.org/styles/positron" })
+        assertTrue(urls.none { it.contains("cartocdn") || it.contains("key=", ignoreCase = true) })
 
         assertEquals("1 min", formatUberEta(0.05))
         assertEquals("6 min", formatUberEta(0.5))

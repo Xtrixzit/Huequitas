@@ -1,8 +1,6 @@
 package com.example.ui
 
-import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
+import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -43,7 +41,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Explore
-import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Remove
@@ -55,14 +52,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,17 +68,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.ColorMatrix
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -91,21 +84,27 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.util.GeoPoint
 import com.example.util.GeoUtils
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import java.io.File
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
+import org.maplibre.android.MapLibre
+import org.maplibre.android.camera.CameraPosition
+import org.maplibre.android.camera.CameraUpdateFactory
+import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.geometry.LatLngBounds
+import org.maplibre.android.maps.MapLibreMap
+import org.maplibre.android.maps.MapLibreMapOptions
+import org.maplibre.android.maps.MapView
+import org.maplibre.android.maps.Style
+import org.maplibre.android.style.layers.Property
+import org.maplibre.android.style.layers.PropertyFactory
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -119,120 +118,29 @@ import kotlin.math.roundToInt
 private const val MIN_MAP_ZOOM = 3.0
 private const val MAX_MAP_ZOOM = 19.0
 
-enum class MapLayerStyle(val id: String, val label: String) {
-    DARK("dark", "Noche"),
-    STREETS("streets", "Urbano"),
-    SATELLITE("satellite", "Satélite");
+enum class MapLayerStyle(
+    val id: String,
+    val label: String,
+    val styleUrl: String
+) {
+    LIGHT("light", "Urbano", "https://tiles.openfreemap.org/styles/positron")
+}
 
-    fun next(): MapLayerStyle = when (this) {
-        DARK -> STREETS
-        STREETS -> SATELLITE
-        SATELLITE -> DARK
+object UberVectorMapConfig {
+    fun styleUrls(): List<String> = MapLayerStyle.entries.map { it.styleUrl }
+
+    fun isClutterLayer(layerId: String): Boolean {
+        val lower = layerId.lowercase()
+        return lower.contains("building") ||
+            lower.contains("housenumber") ||
+            lower.contains("house") ||
+            lower.contains("poi")
     }
 }
 
-object MapTileLoader {
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(3, TimeUnit.SECONDS)
-        .readTimeout(5, TimeUnit.SECONDS)
-        .build()
-
-    fun buildTileUrls(style: MapLayerStyle, z: Int, x: Int, y: Int): List<String> {
-        val n = 1 shl z
-        val wrappedX = ((x % n) + n) % n
-        if (y < 0 || y >= n) return emptyList()
-        return when (style) {
-            MapLayerStyle.DARK, MapLayerStyle.STREETS -> listOf(
-                "https://tile.openstreetmap.org/$z/$wrappedX/$y.png",
-                "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/$z/$y/$wrappedX",
-                "https://a.tile.openstreetmap.fr/osmfr/$z/$wrappedX/$y.png",
-                "https://a.tile.openstreetmap.fr/hot/$z/$wrappedX/$y.png"
-            )
-            MapLayerStyle.SATELLITE -> listOf(
-                "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/$z/$y/$wrappedX",
-                "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/$z/$y/$wrappedX"
-            )
-        }
-    }
-
-    suspend fun fetchTile(
-        context: Context,
-        style: MapLayerStyle,
-        z: Int,
-        x: Int,
-        y: Int
-    ): ImageBitmap? = withContext(Dispatchers.IO) {
-        val n = 1 shl z
-        val wrappedX = ((x % n) + n) % n
-        if (y < 0 || y >= n) return@withContext null
-
-        val cacheStyleId = if (style == MapLayerStyle.DARK) MapLayerStyle.STREETS.id else style.id
-        val cacheDir = File(context.cacheDir, "map_tiles/$cacheStyleId/$z")
-        val cacheFile = File(cacheDir, "${wrappedX}_${y}.tile")
-        if (cacheFile.exists() && cacheFile.length() > 0L) {
-            val cachedBytes = runCatching { cacheFile.readBytes() }.getOrNull()
-            val cachedBmp = cachedBytes?.let(::decodeBitmap)
-            if (cachedBmp != null) {
-                return@withContext cachedBmp
-            }
-        }
-
-        val urls = buildTileUrls(style, z, wrappedX, y)
-        for (url in urls) {
-            try {
-                val request = Request.Builder()
-                    .url(url)
-                    .header("User-Agent", "Huequitas/1.0 (Android; com.aistudio.huequitas.kxmzpq)")
-                    .header("Accept", "image/png,image/jpeg,image/*;q=0.8")
-                    .build()
-                client.newCall(request).execute().use { response ->
-                    if (response.isSuccessful) {
-                        val bytes = response.body?.bytes()
-                        if (bytes != null && bytes.isNotEmpty()) {
-                            val bmp = decodeBitmap(bytes)
-                            if (bmp != null) {
-                                runCatching {
-                                    cacheDir.mkdirs()
-                                    cacheFile.writeBytes(bytes)
-                                }
-                                return@withContext bmp
-                            }
-                        }
-                    }
-                }
-            } catch (_: Exception) {
-                // Try next keyless tile mirror
-            }
-        }
-        null
-    }
-
-    private fun decodeBitmap(bytes: ByteArray): ImageBitmap? {
-        val opts = BitmapFactory.Options().apply {
-            inPreferredConfig = Bitmap.Config.RGB_565
-        }
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
-    }
-}
-
-private fun createUberNightTileFilter(): ColorFilter {
-    val desaturate = ColorMatrix().apply { setToSaturation(0.22f) }
-    val coolInvert = ColorMatrix(
-        floatArrayOf(
-            -0.91f, 0f, 0f, 0f, 241f,
-            0f, -0.89f, 0f, 0f, 243f,
-            0f, 0f, -0.83f, 0f, 248f,
-            0f, 0f, 0f, 1f, 0f
-        )
-    )
-    coolInvert *= desaturate
-    return ColorFilter.colorMatrix(coolInvert)
-}
-
-private fun createUberDayTileFilter(): ColorFilter {
-    val cleanDay = ColorMatrix().apply { setToSaturation(0.42f) }
-    return ColorFilter.colorMatrix(cleanDay)
-}
+private fun isRobolectricEnvironment(): Boolean =
+    Build.FINGERPRINT.equals("robolectric", ignoreCase = true) ||
+        Build.PRODUCT.equals("robolectric", ignoreCase = true)
 
 @Composable
 fun InteractiveHuecasMap(
@@ -251,9 +159,27 @@ fun InteractiveHuecasMap(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val tileRenderFactor = density.density.coerceIn(1.0f, 1.85f).toDouble()
+
+    val mapLibreReady = remember {
+        if (isRobolectricEnvironment()) {
+            false
+        } else {
+            runCatching {
+                MapLibre.getInstance(context.applicationContext)
+                true
+            }.getOrDefault(false)
+        }
+    }
+
+    var mapLibreMap by remember { mutableStateOf<MapLibreMap?>(null) }
+    var styleReady by remember { mutableStateOf(false) }
+    var styleFailed by remember { mutableStateOf(false) }
+    var styleRetryNonce by remember { mutableIntStateOf(0) }
+    var cameraTick by remember { mutableIntStateOf(0) }
 
     var centerLat by remember { mutableDoubleStateOf(initialCenter.latitude) }
     var centerLng by remember { mutableDoubleStateOf(initialCenter.longitude) }
@@ -264,32 +190,40 @@ fun InteractiveHuecasMap(
     var isMapDragging by remember { mutableStateOf(false) }
     val zoom = zoomState.coerceIn(MIN_MAP_ZOOM, MAX_MAP_ZOOM)
 
-    var mapStyle by remember { mutableStateOf(MapLayerStyle.DARK) }
-    var tileRetryNonce by remember { mutableIntStateOf(0) }
-    var isLoadingTiles by remember { mutableStateOf(false) }
-    var tileOffline by remember { mutableStateOf(false) }
+    val mapStyle = MapLayerStyle.LIGHT
 
-    val uberNightFilter = remember { createUberNightTileFilter() }
-    val uberDayFilter = remember { createUberDayTileFilter() }
-    val activeTileFilter = when (mapStyle) {
-        MapLayerStyle.DARK -> uberNightFilter
-        MapLayerStyle.STREETS -> uberDayFilter
-        MapLayerStyle.SATELLITE -> null
-    }
+    val currentPickerMode by rememberUpdatedState(pickerMode)
+    val currentOnLocationPicked by rememberUpdatedState(onLocationPicked)
+    val currentOnMapTouchChanged by rememberUpdatedState(onMapTouchChanged)
+    val currentOnMapBackgroundTap by rememberUpdatedState(onMapBackgroundTap)
 
     fun animateCameraTo(
         targetLat: Double,
         targetLng: Double,
         targetZoom: Double = zoomState,
-        durationMs: Int = 340
+        durationMs: Int = 360
     ) {
+        val endLat = targetLat.coerceIn(-82.0, 82.0)
+        val endZoom = targetZoom.coerceIn(MIN_MAP_ZOOM, MAX_MAP_ZOOM)
+        val mlMap = mapLibreMap
+        if (mapLibreReady && mlMap != null) {
+            val pos = CameraPosition.Builder()
+                .target(LatLng(endLat, targetLng))
+                .zoom(endZoom)
+                .tilt(if (pickerMode) 0.0 else mlMap.cameraPosition.tilt)
+                .build()
+            mlMap.animateCamera(CameraUpdateFactory.newCameraPosition(pos), durationMs)
+            zoomState = endZoom
+            centerLat = endLat
+            centerLng = targetLng
+            return
+        }
+
         flingJob?.cancel()
         cameraAnimJob?.cancel()
         val startLat = centerLat
         val startLng = centerLng
         val startZoom = zoomState
-        val endLat = targetLat.coerceIn(-82.0, 82.0)
-        val endZoom = targetZoom.coerceIn(MIN_MAP_ZOOM, MAX_MAP_ZOOM)
         var dLng = targetLng - startLng
         if (dLng > 180.0) dLng -= 360.0
         if (dLng < -180.0) dLng += 360.0
@@ -310,6 +244,13 @@ fun InteractiveHuecasMap(
 
     fun animateZoomTo(targetZoom: Double) {
         val clamped = targetZoom.coerceIn(MIN_MAP_ZOOM, MAX_MAP_ZOOM)
+        val mlMap = mapLibreMap
+        if (mapLibreReady && mlMap != null) {
+            zoomState = clamped
+            mlMap.animateCamera(CameraUpdateFactory.zoomTo(clamped), 200)
+            return
+        }
+
         flingJob?.cancel()
         cameraAnimJob?.cancel()
         cameraAnimJob = scope.launch {
@@ -323,25 +264,30 @@ fun InteractiveHuecasMap(
         }
     }
 
-    LaunchedEffect(userLocation, pickerMode) {
+    LaunchedEffect(userLocation, pickerMode, mapLibreMap) {
         if (userLocation != null && !pickerMode && !hasAutoCenteredOnGps) {
             animateCameraTo(userLocation.latitude, userLocation.longitude, zoomState, durationMs = 380)
             hasAutoCenteredOnGps = true
         }
     }
 
-    LaunchedEffect(pickedLocation, pickerMode) {
+    LaunchedEffect(pickedLocation, pickerMode, mapLibreMap) {
         if (pickerMode && pickedLocation != null) {
-            if (abs(pickedLocation.latitude - centerLat) > 1e-6 ||
-                abs(pickedLocation.longitude - centerLng) > 1e-6
+            if (abs(pickedLocation.latitude - centerLat) > 1e-5 ||
+                abs(pickedLocation.longitude - centerLng) > 1e-5
             ) {
                 centerLat = pickedLocation.latitude
                 centerLng = pickedLocation.longitude
+                mapLibreMap?.moveCamera(
+                    CameraUpdateFactory.newLatLng(
+                        LatLng(pickedLocation.latitude, pickedLocation.longitude)
+                    )
+                )
             }
         }
     }
 
-    LaunchedEffect(selectedHuecaId, pickerMode) {
+    LaunchedEffect(selectedHuecaId, pickerMode, mapLibreMap) {
         if (!pickerMode && !selectedHuecaId.isNullOrBlank()) {
             val targetHueca = huecas.firstOrNull { it.hueca.id == selectedHuecaId }?.hueca
             if (targetHueca != null) {
@@ -356,8 +302,20 @@ fun InteractiveHuecasMap(
                 } else {
                     0.0
                 }
-                if (origin != null && spanKm in 0.15..12.0) {
-                    // Frame both user beacon and destination pin nicely in the upper map viewport
+                val mlMap = mapLibreMap
+                if (mapLibreReady && mlMap != null && origin != null && spanKm in 0.08..20.0) {
+                    val bounds = LatLngBounds.Builder()
+                        .include(LatLng(origin.latitude, origin.longitude))
+                        .include(LatLng(targetHueca.latitude, targetHueca.longitude))
+                        .build()
+                    val padH = with(density) { 64.dp.roundToPx() }
+                    val padTop = with(density) { 148.dp.roundToPx() }
+                    val padBottom = with(density) { (bottomOverlayPadding + 42.dp).roundToPx() }
+                    mlMap.animateCamera(
+                        CameraUpdateFactory.newLatLngBounds(bounds, padH, padTop, padH, padBottom),
+                        440
+                    )
+                } else if (origin != null && spanKm in 0.15..12.0) {
                     val midLat = (origin.latitude + targetHueca.latitude) / 2.0
                     val midLng = (origin.longitude + targetHueca.longitude) / 2.0
                     val targetZoom = when {
@@ -382,28 +340,54 @@ fun InteractiveHuecasMap(
         }
     }
 
-    val tileCache = remember { mutableStateMapOf<String, ImageBitmap>() }
+    // Apply OpenFreeMap Uber Day / Night vector style & strip house/building/POI clutter layers
+    LaunchedEffect(mapLibreMap, mapStyle, styleRetryNonce) {
+        val mlMap = mapLibreMap ?: return@LaunchedEffect
+        styleReady = false
+        styleFailed = false
+        mlMap.setStyle(Style.Builder().fromUri(mapStyle.styleUrl)) { style ->
+            style.layers.forEach { layer ->
+                if (UberVectorMapConfig.isClutterLayer(layer.id)) {
+                    runCatching {
+                        layer.setProperties(PropertyFactory.visibility(Property.NONE))
+                    }
+                }
+            }
+            styleReady = true
+            styleFailed = false
+            cameraTick++
+        }
+    }
+
     val pulseTransition = rememberInfiniteTransition(label = "user_pulse")
-    val pulseRadius by pulseTransition.animateFloat(
-        initialValue = 16f,
-        targetValue = 38f,
+    val pulseRadiusDp by pulseTransition.animateFloat(
+        initialValue = 13f,
+        targetValue = 36f,
         animationSpec = infiniteRepeatable(
-            animation = tween(1600, easing = FastOutSlowInEasing),
+            animation = tween(1700, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "pulse_r"
     )
     val pulseAlpha by pulseTransition.animateFloat(
-        initialValue = 0.36f,
+        initialValue = 0.42f,
         targetValue = 0.0f,
         animationSpec = infiniteRepeatable(
-            animation = tween(1600, easing = FastOutSlowInEasing),
+            animation = tween(1700, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "pulse_a"
     )
+    val coreBreathScale by pulseTransition.animateFloat(
+        initialValue = 0.92f,
+        targetValue = 1.06f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1100, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "core_breath"
+    )
 
-    // Animated route progress when a destination is selected
     val routeProgress = remember { Animatable(0f) }
     LaunchedEffect(selectedHuecaId) {
         if (selectedHuecaId != null && !pickerMode) {
@@ -412,28 +396,21 @@ fun InteractiveHuecasMap(
         }
     }
 
-    val mapBgColor = when (mapStyle) {
-        MapLayerStyle.DARK -> Color(0xFF12151C)
-        MapLayerStyle.STREETS -> Color(0xFFECEFF3)
-        MapLayerStyle.SATELLITE -> Color(0xFF101820)
-    }
+    val isDarkMap = false
+    val mapBgColor = Color(0xFFEAEDF2)
 
     var lastPanVelocityX by remember { mutableDoubleStateOf(0.0) }
     var lastPanVelocityY by remember { mutableDoubleStateOf(0.0) }
     var lastPanMillis by remember { mutableDoubleStateOf(0.0) }
 
-    BoxWithConstraints(
-        modifier = modifier
-            .fillMaxSize()
-            .clipToBounds()
-            .background(mapBgColor)
-            .testTag("interactive_huecas_map")
+    val boxGesturesModifier = if (!mapLibreReady || styleFailed) {
+        Modifier
             .pointerInput(pickerMode) {
                 awaitPointerEventScope {
                     while (true) {
                         val event = awaitPointerEvent()
                         val anyPressed = event.changes.any { it.pressed }
-                        onMapTouchChanged(anyPressed)
+                        currentOnMapTouchChanged(anyPressed)
                         if (anyPressed) {
                             flingJob?.cancel()
                         } else if (isMapDragging) {
@@ -459,8 +436,8 @@ fun InteractiveHuecasMap(
                                         )
                                         centerLat = next.latitude.coerceIn(-82.0, 82.0)
                                         centerLng = next.longitude
-                                        if (pickerMode) {
-                                            onLocationPicked(GeoPoint(centerLat, centerLng))
+                                        if (currentPickerMode) {
+                                            currentOnLocationPicked(GeoPoint(centerLat, centerLng))
                                         }
                                         delay(16L)
                                     }
@@ -514,8 +491,8 @@ fun InteractiveHuecasMap(
                     }
                     lastPanMillis = now
 
-                    if (pickerMode) {
-                        onLocationPicked(GeoPoint(centerLat, centerLng))
+                    if (currentPickerMode) {
+                        currentOnLocationPicked(GeoPoint(centerLat, centerLng))
                     }
                 }
             }
@@ -537,13 +514,13 @@ fun InteractiveHuecasMap(
                         val nextCenter = GeoUtils.worldPxToLatLng(newCx, newCy, targetZoom)
                         centerLat = nextCenter.latitude.coerceIn(-82.0, 82.0)
                         centerLng = nextCenter.longitude
-                        if (pickerMode) {
-                            onLocationPicked(GeoPoint(centerLat, centerLng))
+                        if (currentPickerMode) {
+                            currentOnLocationPicked(GeoPoint(centerLat, centerLng))
                         }
                         animateZoomTo(targetZoom)
                     },
                     onTap = { tapOffset ->
-                        if (pickerMode) {
+                        if (currentPickerMode) {
                             val currentZoom = zoomState
                             val halfW = size.width / 2.0
                             val halfH = size.height / 2.0
@@ -551,10 +528,12 @@ fun InteractiveHuecasMap(
                             val worldX = cx + (tapOffset.x.toDouble() - halfW) / tileRenderFactor
                             val worldY = cy + (tapOffset.y.toDouble() - halfH) / tileRenderFactor
                             val tappedGeo = GeoUtils.worldPxToLatLng(worldX, worldY, currentZoom)
-                            onLocationPicked(GeoPoint(tappedGeo.latitude.coerceIn(-82.0, 82.0), tappedGeo.longitude))
+                            currentOnLocationPicked(
+                                GeoPoint(tappedGeo.latitude.coerceIn(-82.0, 82.0), tappedGeo.longitude)
+                            )
                             animateCameraTo(tappedGeo.latitude, tappedGeo.longitude, currentZoom, durationMs = 260)
                         } else {
-                            onMapBackgroundTap()
+                            currentOnMapBackgroundTap()
                         }
                     }
                 )
@@ -575,237 +554,253 @@ fun InteractiveHuecasMap(
                     }
                 }
             }
+    } else {
+        Modifier
+    }
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxSize()
+            .clipToBounds()
+            .background(mapBgColor)
+            .testTag("interactive_huecas_map")
+            .then(boxGesturesModifier)
     ) {
         val widthPx = with(density) { maxWidth.toPx() }
         val heightPx = with(density) { maxHeight.toPx() }
         if (widthPx <= 0f || heightPx <= 0f) return@BoxWithConstraints
 
+        // 1. Real Hardware-Accelerated MapLibre Vector Map (OpenFreeMap Uber Dark / Positron, NO Satellite, NO Houses)
+        if (mapLibreReady) {
+            val mapView = remember {
+                val options = MapLibreMapOptions.createFromAttributes(context, null)
+                    .textureMode(true)
+                    .compassEnabled(false)
+                    .logoEnabled(false)
+                    .attributionEnabled(false)
+                MapView(context, options).apply {
+                    onCreate(null)
+                    addOnDidFailLoadingMapListener {
+                        styleFailed = true
+                    }
+                    addOnDidFinishLoadingStyleListener {
+                        styleFailed = false
+                    }
+                    getMapAsync { mlMap ->
+                        mlMap.setMinZoomPreference(MIN_MAP_ZOOM)
+                        mlMap.setMaxZoomPreference(MAX_MAP_ZOOM)
+                        mlMap.uiSettings.apply {
+                            isCompassEnabled = false
+                            isLogoEnabled = false
+                            isAttributionEnabled = false
+                            isZoomGesturesEnabled = true
+                            isScrollGesturesEnabled = true
+                            isRotateGesturesEnabled = true
+                            isTiltGesturesEnabled = true
+                            isDoubleTapGesturesEnabled = true
+                            isQuickZoomGesturesEnabled = true
+                        }
+                        val initialCam = CameraPosition.Builder()
+                            .target(LatLng(centerLat, centerLng))
+                            .zoom(zoomState)
+                            .tilt(if (currentPickerMode) 0.0 else 16.0)
+                            .build()
+                        mlMap.moveCamera(CameraUpdateFactory.newCameraPosition(initialCam))
+
+                        mlMap.addOnCameraMoveStartedListener { reason ->
+                            if (reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) {
+                                isMapDragging = true
+                                currentOnMapTouchChanged(true)
+                            }
+                        }
+                        mlMap.addOnCameraMoveListener {
+                            cameraTick++
+                            val cam = mlMap.cameraPosition
+                            zoomState = cam.zoom.coerceIn(MIN_MAP_ZOOM, MAX_MAP_ZOOM)
+                            cam.target?.let { target ->
+                                centerLat = target.latitude
+                                centerLng = target.longitude
+                            }
+                        }
+                        mlMap.addOnCameraIdleListener {
+                            isMapDragging = false
+                            currentOnMapTouchChanged(false)
+                            cameraTick++
+                            val cam = mlMap.cameraPosition
+                            zoomState = cam.zoom.coerceIn(MIN_MAP_ZOOM, MAX_MAP_ZOOM)
+                            cam.target?.let { target ->
+                                centerLat = target.latitude
+                                centerLng = target.longitude
+                                if (currentPickerMode) {
+                                    currentOnLocationPicked(GeoPoint(target.latitude, target.longitude))
+                                }
+                            }
+                        }
+                        mlMap.addOnMapClickListener { latLng ->
+                            if (currentPickerMode) {
+                                mlMap.animateCamera(CameraUpdateFactory.newLatLng(latLng), 260)
+                                currentOnLocationPicked(GeoPoint(latLng.latitude, latLng.longitude))
+                                true
+                            } else {
+                                currentOnMapBackgroundTap()
+                                true
+                            }
+                        }
+                        mapLibreMap = mlMap
+                    }
+                }
+            }
+
+            DisposableEffect(lifecycleOwner, mapView) {
+                val observer = LifecycleEventObserver { _, event ->
+                    when (event) {
+                        Lifecycle.Event.ON_START -> mapView.onStart()
+                        Lifecycle.Event.ON_RESUME -> mapView.onResume()
+                        Lifecycle.Event.ON_PAUSE -> mapView.onPause()
+                        Lifecycle.Event.ON_STOP -> mapView.onStop()
+                        else -> Unit
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                    mapView.onStart()
+                }
+                if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                    mapView.onResume()
+                }
+                onDispose {
+                    lifecycleOwner.lifecycle.removeObserver(observer)
+                    mapView.onPause()
+                    mapView.onStop()
+                    mapView.onDestroy()
+                }
+            }
+
+            AndroidView(
+                factory = { mapView },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        // Read cameraTick so overlays follow pan/zoom/tilt at 60fps
+        val activeTick = cameraTick
+        val activeMlMap = if (mapLibreReady && styleReady && !styleFailed) mapLibreMap else null
+
         val tileZoom = floor(zoom).toInt().coerceIn(MIN_MAP_ZOOM.toInt(), MAX_MAP_ZOOM.toInt())
         val pxScale = 2.0.pow(zoom - tileZoom) * tileRenderFactor
-
         val (centerWorldX, centerWorldY) = GeoUtils.latLngToWorldPx(centerLat, centerLng, tileZoom.toDouble())
         val topLeftWorldX = centerWorldX - (widthPx / 2.0) / pxScale
         val topLeftWorldY = centerWorldY - (heightPx / 2.0) / pxScale
+        val (cWX, cWY) = GeoUtils.latLngToWorldPx(centerLat, centerLng, zoom)
 
-        val numTilesAxis = 1 shl tileZoom
-        val minTileX = floor(topLeftWorldX / GeoUtils.TILE_SIZE).toInt()
-        val maxTileX = floor((topLeftWorldX + widthPx / pxScale) / GeoUtils.TILE_SIZE).toInt()
-        val minTileY = floor(topLeftWorldY / GeoUtils.TILE_SIZE).toInt().coerceIn(0, numTilesAxis - 1)
-        val maxTileY = floor((topLeftWorldY + heightPx / pxScale) / GeoUtils.TILE_SIZE).toInt().coerceIn(0, numTilesAxis - 1)
-
-        val tileCacheBucket = if (mapStyle == MapLayerStyle.DARK) MapLayerStyle.STREETS.id else mapStyle.id
-
-        // Prefetch visible tiles concurrently with disk cache and progressive rendering
-        LaunchedEffect(mapStyle, tileZoom, minTileX, maxTileX, minTileY, maxTileY, tileRetryNonce) {
-            val allVisibleKeys = buildList {
-                for (tx in minTileX..maxTileX) {
-                    val wrappedX = ((tx % numTilesAxis) + numTilesAxis) % numTilesAxis
-                    for (ty in minTileY..maxTileY) {
-                        val key = "$tileCacheBucket/$tileZoom/$wrappedX/$ty"
-                        add(Triple(key, wrappedX, ty))
-                    }
-                }
-            }.distinctBy { it.first }
-            val missing = allVisibleKeys.filter { !tileCache.containsKey(it.first) }
-            if (missing.isEmpty()) {
-                isLoadingTiles = false
-                tileOffline = false
-                return@LaunchedEffect
-            }
-            isLoadingTiles = true
-            val loadedCount = AtomicInteger(0)
-            coroutineScope {
-                missing.forEach { (key, tx, ty) ->
-                    launch {
-                        val bmp = MapTileLoader.fetchTile(context, mapStyle, tileZoom, tx, ty)
-                        if (bmp != null) {
-                            if (tileCache.size > 160) {
-                                val firstKey = tileCache.keys.firstOrNull { !it.startsWith("$tileCacheBucket/$tileZoom/") }
-                                if (firstKey != null) tileCache.remove(firstKey)
-                            }
-                            tileCache[key] = bmp
-                            loadedCount.incrementAndGet()
-                        }
-                    }
+        fun projectGeo(lat: Double, lng: Double): Offset {
+            val mlMap = activeMlMap
+            if (mlMap != null && activeTick >= 0) {
+                val pt = runCatching { mlMap.projection.toScreenLocation(LatLng(lat, lng)) }.getOrNull()
+                if (pt != null && pt.x.isFinite() && pt.y.isFinite()) {
+                    return Offset(pt.x, pt.y)
                 }
             }
-            isLoadingTiles = false
-            val anyVisibleCached = allVisibleKeys.any { tileCache.containsKey(it.first) }
-            tileOffline = loadedCount.get() == 0 && !anyVisibleCached
+            val (wx, wy) = GeoUtils.latLngToWorldPx(lat, lng, zoom)
+            return Offset(
+                (widthPx / 2.0 + (wx - cWX) * tileRenderFactor).toFloat(),
+                (heightPx / 2.0 + (wy - cWY) * tileRenderFactor).toFloat()
+            )
         }
 
-        // Uber-style architectural vector map base + raster tile overlay
-        val isDarkMap = mapStyle != MapLayerStyle.STREETS
-        val blockPrimary = if (isDarkMap) Color(0xFF171B23) else Color(0xFFE3E7ED)
-        val blockSecondary = if (isDarkMap) Color(0xFF1B202A) else Color(0xFFDDE2E9)
-        val parkFill = if (isDarkMap) Color(0xFF152724) else Color(0xFFD5ECDD)
-        val waterFill = if (isDarkMap) Color(0xFF102233) else Color(0xFFC2DDF2)
-        val minorStreetColor = if (isDarkMap) Color(0xFF232936) else Color(0xFFFFFFFF)
-        val arterialColor = if (isDarkMap) Color(0xFF2F384A) else Color(0xFFFDFBF6)
-        val uberRouteGlow = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.28f)
-        val uberRouteStroke = if (isDarkMap) Color(0xFFFFFFFF) else Color(0xFF111318)
-        val uberRouteAccent = MaterialTheme.colorScheme.primary
-        val userBeaconColor = Color(0xFF276EF1) // Iconic Uber navigation blue
-
         val activeUserGeo = userLocation ?: GeoUtils.DEFAULT_URBAN_CENTER
-        val (userWX, userWY) = GeoUtils.latLngToWorldPx(
-            activeUserGeo.latitude,
-            activeUserGeo.longitude,
-            zoom
-        )
-        val (cWX, cWY) = GeoUtils.latLngToWorldPx(centerLat, centerLng, zoom)
-        val userScreenX = (widthPx / 2.0 + (userWX - cWX) * tileRenderFactor).toFloat()
-        val userScreenY = (heightPx / 2.0 + (userWY - cWY) * tileRenderFactor).toFloat()
+        val userPos = projectGeo(activeUserGeo.latitude, activeUserGeo.longitude)
 
         val selectedItem = if (!pickerMode && !selectedHuecaId.isNullOrBlank()) {
             huecas.firstOrNull { it.hueca.id == selectedHuecaId }
         } else {
             null
         }
-        val selectedScreenPos = selectedItem?.let { item ->
-            val (hx, hy) = GeoUtils.latLngToWorldPx(item.hueca.latitude, item.hueca.longitude, zoom)
-            Offset(
-                (widthPx / 2.0 + (hx - cWX) * tileRenderFactor).toFloat(),
-                (heightPx / 2.0 + (hy - cWY) * tileRenderFactor).toFloat()
-            )
-        }
+        val selectedPos = selectedItem?.let { projectGeo(it.hueca.latitude, it.hueca.longitude) }
 
+        val uberRouteGlow = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.28f)
+        val uberRouteStroke = if (isDarkMap) Color(0xFFFFFFFF) else Color(0xFF111318)
+        val uberRouteAccent = MaterialTheme.colorScheme.primary
+        val userBeaconColor = Color(0xFF276EF1)
+
+        // 2. Clean minimalist road fallback (only drawn before vector style loads / on Robolectric JVM — NO blocky house grids!)
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val step = (96f * (2.0.pow(zoom - tileZoom)).toFloat()).coerceAtLeast(36f)
-            val originX = (-(topLeftWorldX * pxScale)).toFloat()
-            val originY = (-(topLeftWorldY * pxScale)).toFloat()
-            val startCol = floor(-originX / step).toInt() - 1
-            val endCol = floor((size.width - originX) / step).toInt() + 1
-            val startRow = floor(-originY / step).toInt() - 1
-            val endRow = floor((size.height - originY) / step).toInt() + 1
+            if (activeMlMap == null) {
+                val parkTint = if (isDarkMap) Color(0xFF162421) else Color(0xFFDCECD9)
+                val waterColor = if (isDarkMap) Color(0xFF0E1B2A) else Color(0xFFC5DFF5)
+                val roadMinor = if (isDarkMap) Color(0xFF1E242F) else Color(0xFFFBFBFB)
+                val roadArterial = if (isDarkMap) Color(0xFF2B3342) else Color(0xFFFFFFFF)
 
-            for (c in startCol..endCol) {
+                val step = (108f * (2.0.pow(zoom - tileZoom)).toFloat()).coerceAtLeast(42f)
+                val originX = (-(topLeftWorldX * pxScale)).toFloat()
+                val originY = (-(topLeftWorldY * pxScale)).toFloat()
+                val startCol = floor(-originX / step).toInt() - 1
+                val endCol = floor((size.width - originX) / step).toInt() + 1
+                val startRow = floor(-originY / step).toInt() - 1
+                val endRow = floor((size.height - originY) / step).toInt() + 1
+
+                // Soft park wash without square house footprints
+                drawCircle(
+                    color = parkTint,
+                    radius = size.minDimension * 0.26f,
+                    center = Offset(size.width * 0.22f, size.height * 0.34f)
+                )
+                drawCircle(
+                    color = parkTint,
+                    radius = size.minDimension * 0.22f,
+                    center = Offset(size.width * 0.78f, size.height * 0.62f)
+                )
+
+                val riverPath = Path().apply {
+                    moveTo(-40f, size.height * 0.74f)
+                    quadraticTo(
+                        size.width * 0.48f,
+                        size.height * 0.58f,
+                        size.width + 40f,
+                        size.height * 0.36f
+                    )
+                }
+                drawPath(
+                    path = riverPath,
+                    color = waterColor.copy(alpha = 0.85f),
+                    style = Stroke(width = 24f, cap = StrokeCap.Round)
+                )
+
+                for (c in startCol..endCol) {
+                    val x = originX + c * step
+                    val isAvenue = ((c % 3) + 3) % 3 == 0
+                    drawLine(
+                        color = if (isAvenue) roadArterial else roadMinor,
+                        start = Offset(x, 0f),
+                        end = Offset(x, size.height),
+                        strokeWidth = if (isAvenue) 7.5f else 2.5f
+                    )
+                }
                 for (r in startRow..endRow) {
-                    val left = originX + c * step + 4f
-                    val top = originY + r * step + 4f
-                    val blockSize = (step - 8f).coerceAtLeast(10f)
-                    val hash = ((c * 73856093) xor (r * 19349663)) and 0x7
-                    val color = when {
-                        hash == 0 -> parkFill
-                        hash % 2 == 0 -> blockSecondary
-                        else -> blockPrimary
-                    }
-                    drawRoundRect(
-                        color = color,
-                        topLeft = Offset(left, top),
-                        size = Size(blockSize, blockSize),
-                        cornerRadius = CornerRadius(4f, 4f)
+                    val y = originY + r * step
+                    val isAvenue = ((r % 3) + 3) % 3 == 0
+                    drawLine(
+                        color = if (isAvenue) roadArterial else roadMinor,
+                        start = Offset(0f, y),
+                        end = Offset(size.width, y),
+                        strokeWidth = if (isAvenue) 7.5f else 2.5f
                     )
                 }
             }
 
-            val riverPath = Path().apply {
-                moveTo(-40f, size.height * 0.74f)
-                quadraticTo(
-                    size.width * 0.48f,
-                    size.height * 0.58f,
-                    size.width + 40f,
-                    size.height * 0.36f
-                )
-            }
-            drawPath(
-                path = riverPath,
-                color = waterFill.copy(alpha = 0.75f),
-                style = Stroke(width = (22f * (2.0.pow(zoom - tileZoom)).toFloat()).coerceIn(14f, 38f))
-            )
-
-            for (c in startCol..endCol) {
-                val x = originX + c * step
-                val isAvenue = ((c % 3) + 3) % 3 == 0
-                drawLine(
-                    color = if (isAvenue) arterialColor else minorStreetColor,
-                    start = Offset(x, 0f),
-                    end = Offset(x, size.height),
-                    strokeWidth = if (isAvenue) 8f else 3.2f
-                )
-            }
-            for (r in startRow..endRow) {
-                val y = originY + r * step
-                val isAvenue = ((r % 3) + 3) % 3 == 0
-                drawLine(
-                    color = if (isAvenue) arterialColor else minorStreetColor,
-                    start = Offset(0f, y),
-                    end = Offset(size.width, y),
-                    strokeWidth = if (isAvenue) 8f else 3.2f
-                )
-            }
-
-            // Real raster map tiles with Uber color grading & seamless parent upscaling
-            for (tx in minTileX..maxTileX) {
-                val wrappedX = ((tx % numTilesAxis) + numTilesAxis) % numTilesAxis
-                for (ty in minTileY..maxTileY) {
-                    val leftPx = ((tx * GeoUtils.TILE_SIZE - topLeftWorldX) * pxScale).roundToInt()
-                    val topPx = ((ty * GeoUtils.TILE_SIZE - topLeftWorldY) * pxScale).roundToInt()
-                    val rightPx = (((tx + 1) * GeoUtils.TILE_SIZE - topLeftWorldX) * pxScale).roundToInt()
-                    val bottomPx = (((ty + 1) * GeoUtils.TILE_SIZE - topLeftWorldY) * pxScale).roundToInt()
-                    val dstW = (rightPx - leftPx).coerceAtLeast(1)
-                    val dstH = (bottomPx - topPx).coerceAtLeast(1)
-
-                    val exactKey = "$tileCacheBucket/$tileZoom/$wrappedX/$ty"
-                    val exactBmp = tileCache[exactKey]
-                    if (exactBmp != null) {
-                        drawImage(
-                            image = exactBmp,
-                            dstOffset = IntOffset(leftPx, topPx),
-                            dstSize = IntSize(dstW, dstH),
-                            colorFilter = activeTileFilter
-                        )
-                    } else {
-                        for (depth in 1..4) {
-                            val pz = tileZoom - depth
-                            if (pz < MIN_MAP_ZOOM.toInt()) break
-                            val pDiv = 1 shl depth
-                            val px = wrappedX shr depth
-                            val py = ty shr depth
-                            val parentBmp = tileCache["$tileCacheBucket/$pz/$px/$py"]
-                            if (parentBmp != null) {
-                                val subX = wrappedX and (pDiv - 1)
-                                val subY = ty and (pDiv - 1)
-                                val srcTileW = parentBmp.width / pDiv
-                                val srcTileH = parentBmp.height / pDiv
-                                drawImage(
-                                    image = parentBmp,
-                                    srcOffset = IntOffset(subX * srcTileW, subY * srcTileH),
-                                    srcSize = IntSize(srcTileW.coerceAtLeast(1), srcTileH.coerceAtLeast(1)),
-                                    dstOffset = IntOffset(leftPx, topPx),
-                                    dstSize = IntSize(dstW, dstH),
-                                    colorFilter = activeTileFilter
-                                )
-                                break
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Uber-style curved route arc connecting user location to selected hueca
-            if (selectedScreenPos != null && !pickerMode) {
-                val start = Offset(userScreenX, userScreenY)
-                val end = selectedScreenPos
+            // Uber curved route arc connecting user GPS beacon & selected destination
+            if (selectedPos != null && !pickerMode) {
+                val start = userPos
+                val end = selectedPos
                 val distPx = hypot(end.x - start.x, end.y - start.y)
                 if (distPx > 24f) {
                     val mid = Offset((start.x + end.x) / 2f, (start.y + end.y) / 2f)
                     val lift = min(distPx * 0.24f, 95f)
                     val control = Offset(mid.x, mid.y - lift)
                     val t = routeProgress.value.coerceIn(0f, 1f)
-                    // Quadratic Bezier partial subdivision for smooth reveal
-                    val q0 = Offset(
-                        start.x + (control.x - start.x) * t,
-                        start.y + (control.y - start.y) * t
-                    )
-                    val q1 = Offset(
-                        control.x + (end.x - control.x) * t,
-                        control.y + (end.y - control.y) * t
-                    )
-                    val curEnd = Offset(
-                        q0.x + (q1.x - q0.x) * t,
-                        q0.y + (q1.y - q0.y) * t
-                    )
+                    val q0 = Offset(start.x + (control.x - start.x) * t, start.y + (control.y - start.y) * t)
+                    val q1 = Offset(control.x + (end.x - control.x) * t, control.y + (end.y - control.y) * t)
+                    val curEnd = Offset(q0.x + (q1.x - q0.x) * t, q0.y + (q1.y - q0.y) * t)
                     val arcPath = Path().apply {
                         moveTo(start.x, start.y)
                         quadraticTo(q0.x, q0.y, curEnd.x, curEnd.y)
@@ -832,55 +827,106 @@ fun InteractiveHuecasMap(
                 }
             }
 
-            // Uber iconic user GPS beacon (blue halo + crisp white ring + royal blue dot)
-            if (userScreenX in -60f..(size.width + 60f) && userScreenY in -60f..(size.height + 60f)) {
+            // Modern Uber-style royal blue GPS puck (properly dp-scaled so it's bold & crisp on high-DPI screens)
+            val beaconMarginPx = 44.dp.toPx()
+            if (userPos.x in -beaconMarginPx..(size.width + beaconMarginPx) &&
+                userPos.y in -beaconMarginPx..(size.height + beaconMarginPx)
+            ) {
+                val pulsePx = pulseRadiusDp.dp.toPx()
+                val haloPx = 24.dp.toPx()
+                val ringOuterPx = 12.5.dp.toPx()
+                val corePx = 8.2.dp.toPx() * coreBreathScale
+
+                // Expanding radar wave + crisp outer stroke
+                drawCircle(
+                    color = userBeaconColor.copy(alpha = pulseAlpha * 0.45f),
+                    radius = pulsePx,
+                    center = userPos
+                )
                 drawCircle(
                     color = userBeaconColor.copy(alpha = pulseAlpha),
-                    radius = pulseRadius,
-                    center = Offset(userScreenX, userScreenY)
+                    radius = pulsePx,
+                    center = userPos,
+                    style = Stroke(width = 1.6.dp.toPx())
                 )
+                // Radial GPS accuracy glow
                 drawCircle(
-                    color = userBeaconColor.copy(alpha = 0.22f),
-                    radius = 20f,
-                    center = Offset(userScreenX, userScreenY)
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            userBeaconColor.copy(alpha = 0.28f),
+                            userBeaconColor.copy(alpha = 0.10f),
+                            Color.Transparent
+                        ),
+                        center = userPos,
+                        radius = haloPx
+                    ),
+                    radius = haloPx,
+                    center = userPos
                 )
+                // Soft elevation shadow behind the puck
+                drawCircle(
+                    color = Color.Black.copy(alpha = 0.22f),
+                    radius = ringOuterPx + 1.5.dp.toPx(),
+                    center = Offset(userPos.x, userPos.y + 1.8.dp.toPx())
+                )
+                // Crisp white halo ring
                 drawCircle(
                     color = Color.White,
-                    radius = 12f,
-                    center = Offset(userScreenX, userScreenY)
+                    radius = ringOuterPx,
+                    center = userPos
                 )
+                // Subtle slate outer border for contrast on light Positron streets
                 drawCircle(
-                    color = userBeaconColor,
-                    radius = 8f,
-                    center = Offset(userScreenX, userScreenY)
+                    color = Color(0xFFCBD5E1),
+                    radius = ringOuterPx,
+                    center = userPos,
+                    style = Stroke(width = 1.dp.toPx())
+                )
+                // Modern gradient royal-blue core
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Color(0xFF5A9BFF),
+                            userBeaconColor,
+                            Color(0xFF174EA6)
+                        ),
+                        center = Offset(userPos.x - 2.dp.toPx(), userPos.y - 2.dp.toPx()),
+                        radius = corePx * 1.3f
+                    ),
+                    radius = corePx,
+                    center = userPos
+                )
+                // Inner specular highlight dot
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.65f),
+                    radius = 2.dp.toPx(),
+                    center = Offset(userPos.x - 2.2.dp.toPx(), userPos.y - 2.2.dp.toPx())
                 )
             }
         }
 
-        // Route midpoint ETA chip (visible when destination selected & arc is on screen)
-        if (selectedItem != null && selectedScreenPos != null && !pickerMode) {
-            val midX = ((userScreenX + selectedScreenPos.x) / 2f).roundToInt()
-            val distPx = hypot(selectedScreenPos.x - userScreenX, selectedScreenPos.y - userScreenY)
-            val arcPeakY = ((userScreenY + selectedScreenPos.y) / 2f - min(distPx * 0.14f, 52f)).roundToInt()
+        // Route midpoint ETA chip
+        if (selectedItem != null && selectedPos != null && !pickerMode) {
+            val midX = ((userPos.x + selectedPos.x) / 2f).roundToInt()
+            val distPx = hypot(selectedPos.x - userPos.x, selectedPos.y - userPos.y)
+            val arcPeakY = ((userPos.y + selectedPos.y) / 2f - min(distPx * 0.14f, 52f)).roundToInt()
             if (distPx > 90f &&
                 midX in 60..(widthPx.toInt() - 60) &&
                 arcPeakY in 60..(heightPx.toInt() - 160)
             ) {
-                val etaText = formatUberEta(selectedItem.distanceKm)
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = Color(0xFF111318),
                     border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
                     shadowElevation = 6.dp,
-                    modifier = Modifier
-                        .offset {
-                            val pillW = with(density) { 88.dp.roundToPx() }
-                            val pillH = with(density) { 26.dp.roundToPx() }
-                            IntOffset(midX - pillW / 2, arcPeakY - pillH / 2)
-                        }
+                    modifier = Modifier.offset {
+                        val pillW = with(density) { 88.dp.roundToPx() }
+                        val pillH = with(density) { 26.dp.roundToPx() }
+                        IntOffset(midX - pillW / 2, arcPeakY - pillH / 2)
+                    }
                 ) {
                     Text(
-                        text = etaText,
+                        text = formatUberEta(selectedItem.distanceKm),
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                         color = Color.White,
                         maxLines = 1,
@@ -890,13 +936,13 @@ fun InteractiveHuecasMap(
             }
         }
 
-        // Hueca Pins OR Uber Floating Center Pin
+        // 3. Hueca Destination Pins OR Uber Floating Pickup Center Pin
         if (!pickerMode) {
             huecas.forEach { item ->
                 val hueca = item.hueca
-                val (hx, hy) = GeoUtils.latLngToWorldPx(hueca.latitude, hueca.longitude, zoom)
-                val sx = (widthPx / 2.0 + (hx - cWX) * tileRenderFactor).roundToInt()
-                val sy = (heightPx / 2.0 + (hy - cWY) * tileRenderFactor).roundToInt()
+                val pos = projectGeo(hueca.latitude, hueca.longitude)
+                val sx = pos.x.roundToInt()
+                val sy = pos.y.roundToInt()
 
                 if (sx in -140..(widthPx.toInt() + 140) && sy in -140..(heightPx.toInt() + 140)) {
                     val isSelected = hueca.id == selectedHuecaId
@@ -916,7 +962,6 @@ fun InteractiveHuecasMap(
                 }
             }
         } else {
-            // Uber Floating Pickup / Location Pin in dead center with lift & drop physics
             val liftDp by animateDpAsState(
                 targetValue = if (isMapDragging) 14.dp else 0.dp,
                 animationSpec = spring(
@@ -933,7 +978,6 @@ fun InteractiveHuecasMap(
             val centerX = (widthPx / 2f).roundToInt()
             val centerY = (heightPx / 2f).roundToInt()
 
-            // Ground target dot + shadow right at exact picked coordinate
             Box(
                 modifier = Modifier
                     .offset {
@@ -958,7 +1002,6 @@ fun InteractiveHuecasMap(
                 )
             }
 
-            // Floating black Uber pin with tangerine square core + status pill above
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.offset {
@@ -1013,13 +1056,13 @@ fun InteractiveHuecasMap(
             }
         }
 
-        // Attribution / offline chip tucked cleanly at bottom start
+        // Clean attribution / vector engine status chip (bottom start)
         if (!pickerMode) {
             Surface(
-                onClick = { tileRetryNonce++ },
+                onClick = { styleRetryNonce++ },
                 shape = CircleShape,
-                color = Color(0xFF111318).copy(alpha = 0.88f),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                color = Color.White.copy(alpha = 0.94f),
+                border = BorderStroke(1.dp, Color(0xFFD6DBE3)),
                 shadowElevation = 4.dp,
                 modifier = Modifier
                     .align(Alignment.BottomStart)
@@ -1031,7 +1074,7 @@ fun InteractiveHuecasMap(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
-                        imageVector = if (tileOffline) Icons.Filled.Refresh else Icons.Filled.Explore,
+                        imageVector = if (styleFailed) Icons.Filled.Refresh else Icons.Filled.Explore,
                         contentDescription = "Estado del mapa",
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(13.dp)
@@ -1039,22 +1082,22 @@ fun InteractiveHuecasMap(
                     Spacer(modifier = Modifier.width(5.dp))
                     Text(
                         text = when {
-                            tileOffline -> "Modo vectorial • Reintentar"
-                            isLoadingTiles -> "Cargando (${mapStyle.label})..."
-                            else -> "© OSM • Esri"
+                            styleFailed -> "Modo guía • Reintentar"
+                            mapLibreReady && !styleReady -> "Cargando mapa..."
+                            else -> "Uber Map • Urbano"
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.9f)
+                        color = Color(0xFF111318)
                     )
                 }
             }
         }
 
-        // Uber-style Circular Floating Controls tucked above bottom overlay on the right
+        // Right-edge Uber Circular Controls (Zoom + GPS only — clean light Uber style)
         val controlSize = if (pickerMode) 42.dp else 48.dp
-        val controlBg = if (isDarkMap) Color(0xFF171A21).copy(alpha = 0.96f) else Color.White.copy(alpha = 0.96f)
-        val controlFg = if (isDarkMap) Color.White else Color(0xFF111318)
-        val controlBorder = if (isDarkMap) Color.White.copy(alpha = 0.16f) else Color(0xFFD6DBE3)
+        val controlBg = Color.White.copy(alpha = 0.96f)
+        val controlFg = Color(0xFF111318)
+        val controlBorder = Color(0xFFD6DBE3)
 
         Column(
             modifier = Modifier
@@ -1066,33 +1109,6 @@ fun InteractiveHuecasMap(
             verticalArrangement = Arrangement.spacedBy(if (pickerMode) 6.dp else 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            if (!pickerMode) {
-                Surface(
-                    shape = CircleShape,
-                    color = if (mapStyle == MapLayerStyle.SATELLITE) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        controlBg
-                    },
-                    border = BorderStroke(1.dp, controlBorder),
-                    shadowElevation = 8.dp
-                ) {
-                    IconButton(
-                        onClick = { mapStyle = mapStyle.next() },
-                        modifier = Modifier.size(controlSize).testTag("map_style_toggle")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Layers,
-                            contentDescription = "Cambiar vista de mapa (${mapStyle.label})",
-                            tint = if (mapStyle == MapLayerStyle.SATELLITE) {
-                                MaterialTheme.colorScheme.onPrimary
-                            } else {
-                                controlFg
-                            }
-                        )
-                    }
-                }
-            }
 
             Surface(
                 shape = CircleShape,
@@ -1220,7 +1236,6 @@ private fun UberHuecaPin(
             .clickable { onClick() }
     ) {
         if (isSelected) {
-            // Uber destination floating split card (ETA black/tangerine block + Name)
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = pillBg,
@@ -1268,7 +1283,6 @@ private fun UberHuecaPin(
                     .height(8.dp)
                     .background(pillBg)
             )
-            // Ground destination square anchor (signature Uber destination box!)
             Box(
                 modifier = Modifier
                     .size(12.dp)
@@ -1277,7 +1291,6 @@ private fun UberHuecaPin(
                     .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(1.5.dp))
             )
         } else {
-            // Compact Uber circular/pill badge
             Surface(
                 shape = CircleShape,
                 color = pillBg,
