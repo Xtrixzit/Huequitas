@@ -586,7 +586,9 @@ fun HuequitasMainScreen(
                 contentWindowInsets = WindowInsets.navigationBars,
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 floatingActionButton = {
-                    if (currentTab != HuequitasTab.PROMOS) {
+                    val showFab = currentTab != HuequitasTab.PROMOS &&
+                        !(currentTab == HuequitasTab.MAPA && selectedPreviewItem != null)
+                    if (showFab) {
                         ExtendedFloatingActionButton(
                             onClick = {
                                 if (isSignedIn) {
@@ -1152,12 +1154,23 @@ private fun MapExplorerTab(
     onRequestSignIn: () -> Unit
 ) {
     val huecas = (huecasState as? UiState.Success)?.data ?: emptyList()
+    val hasEmptyPrompt = huecasState is UiState.Success &&
+        huecas.isEmpty() &&
+        filters.activeFilterCount == 0 &&
+        filters.searchQuery.isBlank()
+    val bottomOverlayPad = when {
+        selectedPreviewItem != null -> 224.dp
+        huecas.isNotEmpty() -> 186.dp
+        hasEmptyPrompt -> 182.dp
+        else -> 16.dp
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         InteractiveHuecasMap(
             huecas = huecas,
             selectedHuecaId = selectedPreviewItem?.hueca?.id,
             userLocation = userLocation,
+            bottomOverlayPadding = bottomOverlayPad,
             onSelectHueca = onSelectHueca,
             onRequestCenterLocation = onRequestCenterGps,
             onMapBackgroundTap = onDismissPreview
@@ -1311,13 +1324,28 @@ private fun MapExplorerTab(
         }
 
         AnimatedVisibility(
+            visible = huecas.isNotEmpty() && selectedPreviewItem == null,
+            enter = slideInVertically { it } + fadeIn(),
+            exit = slideOutVertically { it } + fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 82.dp)
+                .widthIn(max = 720.dp)
+        ) {
+            UberNearbyPeekStrip(
+                huecas = huecas,
+                onSelectHueca = onSelectHueca
+            )
+        }
+
+        AnimatedVisibility(
             visible = selectedPreviewItem != null,
             enter = slideInVertically { it } + fadeIn(),
             exit = slideOutVertically { it } + fadeOut(),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(horizontal = 14.dp)
-                .padding(bottom = 84.dp)
+                .padding(bottom = 14.dp)
                 .widthIn(max = 560.dp)
         ) {
             selectedPreviewItem?.let { item ->

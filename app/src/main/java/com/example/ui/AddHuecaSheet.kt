@@ -200,13 +200,13 @@ fun AddHuecaSheet(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Toca o mueve el mapa para ubicar el pin",
+                        text = "Desliza el mapa bajo el pin central",
                         style = MaterialTheme.typography.labelLarge
                     )
                     Text(
                         text = when {
-                            pendingGpsSync && userLocation == null -> "Obteniendo GPS o toca manualmente"
-                            hasManuallyPickedLocation -> "Ubicación personalizada en el mapa"
+                            pendingGpsSync && userLocation == null -> "Obteniendo GPS o arrastra el mapa"
+                            hasManuallyPickedLocation -> "Pin fijado manualmente en el mapa"
                             else -> "Centrado en tu ubicación GPS"
                         },
                         style = MaterialTheme.typography.labelSmall,

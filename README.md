@@ -1,6 +1,9 @@
-# Huequitas
-
-Aplicación Android urbana para descubrir, registrar y reseñar restaurantes escondidos (**huecas**), ver promos cercanas en tiempo real y detectar descuentos de apps de delivery y cadenas reconocidas.
+<div align="center">
+  <img src="app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png" alt="Logo de Huequitas" width="96" />
+  <h1>Huequitas</h1>
+  <p><strong>Aplicación Android urbana</strong> para descubrir, registrar y reseñar restaurantes escondidos (<strong>huecas</strong>), ver promos cercanas en tiempo real y detectar descuentos de apps de delivery y cadenas reconocidas.</p>
+  <img src="app/src/main/res/drawable-nodpi/img_urban_hero.jpg" alt="Ilustración urbana principal de Huequitas" width="680" />
+</div>
 
 ---
 
@@ -18,6 +21,14 @@ Descarga el instalador listo para Android directamente desde este repositorio:
 4. Pulsa **Instalar** y luego **Abrir**.
 
 > **Nota sobre Google Sign-In:** Inicia sesión con tu cuenta de Google al abrir la app. Los permisos de **Ubicación** y **Acceso a notificaciones** (para el Radar de Promos) son opcionales y se configuran cuando los necesites.
+
+---
+
+## Identidad visual dentro de la app
+
+| Ícono e identidad | Portada nocturna | Exploración y estados |
+| :---: | :---: | :---: |
+| <img src="app/src/main/res/drawable-nodpi/img_huequitas_icon.jpg" alt="Emblema Huequitas" width="180" /> | <img src="app/src/main/res/drawable-nodpi/img_urban_hero.jpg" alt="Arte urbano de Huequitas" width="260" /> | <img src="app/src/main/res/drawable-nodpi/img_empty_huecas.jpg" alt="Ilustración de huecas y mapa" width="260" /> |
 
 ---
 

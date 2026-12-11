@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -43,6 +44,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -61,85 +63,96 @@ fun UrbanSearchAndFilterBar(
     modifier: Modifier = Modifier
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            OutlinedTextField(
-                value = filters.searchQuery,
-                onValueChange = onSearchChange,
-                placeholder = {
-                    Text(
-                        text = "Buscar hueca, combo o barrio...",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Filled.Search,
-                        contentDescription = "Buscar"
-                    )
-                },
-                trailingIcon = {
-                    if (filters.searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { onSearchChange("") }) {
-                            Icon(Icons.Filled.Clear, contentDescription = "Limpiar búsqueda")
-                        }
-                    }
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(16.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-                    focusedBorderColor = MaterialTheme.colorScheme.primary,
-                    unfocusedBorderColor = MaterialTheme.colorScheme.outline
-                ),
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("search_input")
-            )
-
-            Surface(
-                onClick = onOpenFullFilters,
-                shape = RoundedCornerShape(16.dp),
-                color = if (filters.activeFilterCount > 0) {
-                    MaterialTheme.colorScheme.primaryContainer
+        Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+            border = BorderStroke(
+                1.dp,
+                if (filters.searchQuery.isNotEmpty()) {
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
                 } else {
-                    MaterialTheme.colorScheme.surface.copy(alpha = 0.95f)
-                },
-                border = BorderStroke(
-                    1.dp,
-                    if (filters.activeFilterCount > 0) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.outline
-                    }
-                ),
+                    MaterialTheme.colorScheme.outline.copy(alpha = 0.85f)
+                }
+            ),
+            shadowElevation = 8.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
                 modifier = Modifier
-                    .size(54.dp)
-                    .testTag("open_filters_button")
+                    .fillMaxWidth()
+                    .padding(start = 4.dp, end = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    BadgedBox(
-                        badge = {
-                            if (filters.activeFilterCount > 0) {
-                                Badge {
-                                    Text("${filters.activeFilterCount}")
+                OutlinedTextField(
+                    value = filters.searchQuery,
+                    onValueChange = onSearchChange,
+                    placeholder = {
+                        Text(
+                            text = "¿Qué hueca o combo buscas?",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Filled.Search,
+                            contentDescription = "Buscar",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    },
+                    trailingIcon = {
+                        if (filters.searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { onSearchChange("") }) {
+                                Icon(Icons.Filled.Clear, contentDescription = "Limpiar búsqueda")
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = CircleShape,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = Color.Transparent,
+                        unfocusedContainerColor = Color.Transparent,
+                        focusedBorderColor = Color.Transparent,
+                        unfocusedBorderColor = Color.Transparent
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("search_input")
+                )
+
+                Surface(
+                    onClick = onOpenFullFilters,
+                    shape = CircleShape,
+                    color = if (filters.activeFilterCount > 0) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant
+                    },
+                    modifier = Modifier
+                        .size(44.dp)
+                        .testTag("open_filters_button")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        BadgedBox(
+                            badge = {
+                                if (filters.activeFilterCount > 0) {
+                                    Badge {
+                                        Text("${filters.activeFilterCount}")
+                                    }
                                 }
                             }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Tune,
+                                contentDescription = "Filtros personalizados",
+                                tint = if (filters.activeFilterCount > 0) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                                modifier = Modifier.size(20.dp)
+                            )
                         }
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Tune,
-                            contentDescription = "Filtros personalizados",
-                            tint = if (filters.activeFilterCount > 0) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            }
-                        )
                     }
                 }
             }
@@ -167,7 +180,7 @@ fun UrbanSearchAndFilterBar(
                 colors = FilterChipDefaults.filterChipColors(
                     selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
                     selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)
+                    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)
                 ),
                 modifier = Modifier.testTag("chip_promo")
             )

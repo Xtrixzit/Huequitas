@@ -35,7 +35,9 @@ import com.example.ui.InteractiveHuecasMap
 import com.example.ui.MapLayerStyle
 import com.example.ui.MapTileLoader
 import com.example.ui.PromosRadarTab
+import com.example.ui.UberNearbyPeekStrip
 import com.example.ui.UiState
+import com.example.ui.formatUberEta
 import com.example.ui.theme.HuequitasTheme
 import com.example.update.AppUpdateInfo
 import com.example.update.GitHubUpdateManager
@@ -725,6 +727,65 @@ class ExampleRobolectricTest {
             .assertIsDisplayed()
         composeRule.onNodeWithTag("publish_hueca_button").performScrollTo().performClick()
         assertEquals(0, submitCount)
+    }
+
+    @Test
+    fun `uber map style cycles dark streets satellite and formats eta with peek strip`() {
+        assertEquals(MapLayerStyle.STREETS, MapLayerStyle.DARK.next())
+        assertEquals(MapLayerStyle.SATELLITE, MapLayerStyle.STREETS.next())
+        assertEquals(MapLayerStyle.DARK, MapLayerStyle.SATELLITE.next())
+
+        val darkUrls = MapTileLoader.buildTileUrls(MapLayerStyle.DARK, 14, 4620, 8201)
+        assertTrue(darkUrls.any { it.contains("tile.openstreetmap.org") })
+        assertTrue(darkUrls.none { it.contains("cartocdn") || it.contains("key=", ignoreCase = true) })
+
+        assertEquals("1 min", formatUberEta(0.05))
+        assertEquals("6 min", formatUberEta(0.5))
+        assertEquals("14 min", formatUberEta(5.0))
+
+        val item1 = HuecaWithDistance(
+            hueca = Hueca(
+                id = "uber_1",
+                name = "Hornado Don Pepe",
+                neighborhood = "La Floresta",
+                cuisine = CuisineType.TIPICA.name,
+                promoActive = true,
+                promoDiscountPercent = 20L,
+                ratingSum = 4.9,
+                reviewCount = 1L
+            ),
+            distanceKm = 0.5,
+            isFavorite = false
+        )
+        val item2 = HuecaWithDistance(
+            hueca = Hueca(
+                id = "uber_2",
+                name = "Tacos Midnight",
+                neighborhood = "La Mariscal",
+                cuisine = CuisineType.TACOS.name,
+                ratingSum = 4.7,
+                reviewCount = 1L
+            ),
+            distanceKm = 5.0,
+            isFavorite = true
+        )
+
+        var selectedId: String? = null
+        composeRule.setContent {
+            HuequitasTheme {
+                UberNearbyPeekStrip(
+                    huecas = listOf(item1, item2),
+                    onSelectHueca = { selectedId = it.hueca.id }
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("uber_nearby_peek_strip").assertIsDisplayed()
+        composeRule.onNodeWithTag("peek_card_uber_1").assertIsDisplayed()
+        composeRule.onNodeWithText("6 min").assertIsDisplayed()
+        composeRule.onNodeWithText("-20% COMBO").assertIsDisplayed()
+        composeRule.onNodeWithTag("peek_card_uber_1").performClick()
+        assertEquals("uber_1", selectedId)
     }
 
     @Test
